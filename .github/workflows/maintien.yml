@@ -1,0 +1,36 @@
+name: Maintien des lancements programmés
+
+# GitHub arrête les lancements programmés d'un dépôt public après 60 jours sans activité.
+# Deux fois par mois, ce programme écrit la date dans etat/dernier-passage.txt (activité)
+# et réactive les deux programmes. Il ne voit aucun secret et aucune donnée.
+on:
+  schedule:
+    - cron: "17 4 1,15 * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  maintien:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      R: ${{ github.repository }}
+    steps:
+      - name: Noter la date du passage
+        run: |
+          f=etat/dernier-passage.txt
+          sha=$(gh api "repos/$R/contents/$f" --jq .sha 2>/dev/null || true)
+          contenu=$(date -u +%Y-%m-%dT%H:%MZ | base64 -w0)
+          gh api -X PUT "repos/$R/contents/$f" -f message="Maintien : passage du $(date -u +%F)" \
+            -f content="$contenu" ${sha:+-f sha="$sha"} > /dev/null
+      - name: Réactiver les programmes
+        run: |
+          for w in sauvegarde.yml verification.yml maintien.yml; do
+            gh api -X PUT "repos/$R/actions/workflows/$w/enable" > /dev/null
+          done

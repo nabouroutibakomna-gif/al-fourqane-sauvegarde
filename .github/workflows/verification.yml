@@ -1,0 +1,36 @@
+name: Vérification hebdomadaire
+
+# Relit la dernière copie dans Google Drive et la restaure dans une base vide et temporaire.
+on:
+  schedule:
+    - cron: "7 5 * * 0"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: sauvegarde
+  cancel-in-progress: false
+
+jobs:
+  verification:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Récupérer les instructions (sans outil extérieur)
+        run: |
+          git init -q .
+          git fetch -q --depth 1 "https://github.com/${GITHUB_REPOSITORY}.git" "${GITHUB_SHA}"
+          git checkout -q FETCH_HEAD
+      - name: Installer PostgreSQL 17 (outils seulement)
+        run: |
+          sudo apt-get install -y -qq postgresql-common > /dev/null
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y > /dev/null 2>&1
+          sudo apt-get install -y -qq postgresql-client-17 > /dev/null
+      - name: Vérifier la dernière copie
+        env:
+          DRIVE_URL: ${{ secrets.DRIVE_URL }}
+          DRIVE_JETON_LECTURE: ${{ secrets.DRIVE_JETON_LECTURE }}
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: bash scripts/verification.sh

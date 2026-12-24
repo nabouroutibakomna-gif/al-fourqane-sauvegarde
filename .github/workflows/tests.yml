@@ -1,0 +1,24 @@
+name: Tests du programme de sauvegarde
+
+# Essais avec des données inventées et un faux Google Drive. Aucun secret utilisé.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Récupérer les instructions (sans outil extérieur)
+        run: |
+          git init -q .
+          git fetch -q --depth 1 "https://github.com/${GITHUB_REPOSITORY}.git" "${GITHUB_SHA}"
+          git checkout -q FETCH_HEAD
+      - name: Règles de conservation et codes secrets
+        run: node --test tests/regles.test.mjs
+      - name: Essai complet (fausse base, faux Drive)
+        run: sudo env PATH="$PATH" bash tests/bout-en-bout.sh

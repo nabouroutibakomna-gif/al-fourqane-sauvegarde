@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# Vérification hebdomadaire : relit depuis Google Drive la dernière copie RÉELLEMENT stockée,
+# Vérification : relit depuis Google Drive la dernière copie RÉELLEMENT stockée,
 # contrôle son empreinte, la déchiffre, la restaure dans une base vide et temporaire,
 # puis compare chaque table et chaque fichier. La vraie base n'est jamais touchée :
 # ce script ne reçoit même pas son adresse.
+# La base temporaire est démarrée AVANT, dans une étape sans secret (scripts/base-temporaire.sh),
+# et son adresse est donnée dans VERIF_DB.
 set -euo pipefail
 umask 077
 
 ICI=$(cd "$(dirname "$0")" && pwd)
 PG_BIN=${PG_BIN:-/usr/lib/postgresql/17/bin}
-SUPABASE_CLI=${SUPABASE_CLI:-supabase@2.119.0}
 
 T=$(mktemp -d "${RUNNER_TEMP:-/tmp}/verification.XXXXXX")
 W="$T/copie"
@@ -27,9 +28,6 @@ terminer() {
     tail -c 3000 "$T/erreurs" > "$T/detail" 2>/dev/null
     python3 -I "$ICI/drive.py" verification-echec "$ETAPE" "$T/detail" > /dev/null 2>&1
   fi
-  if [ -z "${VERIF_DB:-}" ] && [ -d "$T/projet/supabase" ]; then
-    (cd "$T/projet" && npx --yes "$SUPABASE_CLI" stop --no-backup > /dev/null 2>&1)
-  fi
   rm -rf "$T"
   exit "$code"
 }
@@ -41,7 +39,7 @@ etape() {
   echo "Étape : $1"
 }
 
-for v in DRIVE_URL DRIVE_JETON_LECTURE BACKUP_PASSPHRASE; do
+for v in DRIVE_URL DRIVE_JETON_LECTURE BACKUP_PASSPHRASE VERIF_DB; do
   [ -n "${!v:-}" ] || { echo "Réglage manquant : $v"; exit 1; }
 done
 
@@ -54,16 +52,12 @@ gpg --batch --quiet --pinentry-mode loopback --passphrase-fd 3 --decrypt "$T/cop
   3< <(printf '%s' "$BACKUP_PASSPHRASE") | tar -C "$W" -xf -
 rm -f "$T/copie.gpg"
 
-etape "démarrage d'une base vide et temporaire"
-if [ -n "${VERIF_DB:-}" ]; then
-  SERVEUR=$VERIF_DB # utilisé seulement par les tests automatiques
-else
-  mkdir -p "$T/projet"
-  (cd "$T/projet" && npx --yes "$SUPABASE_CLI" init --force > /dev/null &&
-    sed -i 's/^major_version = .*/major_version = 17/' supabase/config.toml &&
-    npx --yes "$SUPABASE_CLI" db start > /dev/null)
-  SERVEUR="postgresql://supabase_admin:postgres@127.0.0.1:54322"
-fi
+etape "préparation d'une base vide dans le serveur temporaire"
+SERVEUR=$VERIF_DB
+case "$SERVEUR" in
+  *127.0.0.1*|*localhost*) ;;
+  *) echo "Refus : la vérification ne se fait que dans une base temporaire locale."; exit 1 ;;
+esac
 "$PG_BIN/psql" "$SERVEUR/postgres" -qAtX -v ON_ERROR_STOP=1 -c "drop database if exists verification" -c "create database verification"
 BASE="$SERVEUR/verification"
 "$PG_BIN/psql" "$BASE" -qAtX -c "create schema if not exists extensions" \

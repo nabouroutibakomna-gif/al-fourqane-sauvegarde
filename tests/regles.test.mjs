@@ -253,3 +253,23 @@ test('baisse normale de plus de 20 % : suspecte jusqu’à ce que VOUS acceptiez
   assert.throws(() => sc.s.accepterCopie('2026-03-06T03-07'), /n’est pas suspecte/);
   assert.throws(() => sc.s.accepterCopie(''), /invalide/);
 });
+
+test('« fin » est répétable : un nouvel essai reçoit l’état déjà décidé, sans rien refaire', () => {
+  const sc = creerScript();
+  const e = sc.props.get('JETON_ECRITURE');
+  for (let n = 1; n <= 8; n++) assert.equal(deposerCopie(sc, `2026-04-0${n}T03-07`, Buffer.alloc(1000, n)).etat, 'valide');
+  const avant = JSON.stringify([...sc.fichiers.values()].map((f) => [f.id, f.trashed, f.appProperties]));
+  const r = sc.appel({ jeton: e, action: 'fin', nom: '2026-04-08T03-07' });
+  assert.equal(r.ok, true);
+  assert.equal(r.etat, 'valide');
+  assert.equal(r.repetee, true);
+  assert.equal(r.effacees, 0);
+  assert.equal(JSON.stringify([...sc.fichiers.values()].map((f) => [f.id, f.trashed, f.appProperties])), avant, 'rien n’a changé');
+  // Une copie suspecte reste suspecte au nouvel essai.
+  assert.equal(deposerCopie(sc, '2026-04-09T03-07', Buffer.alloc(100, 9)).etat, 'suspecte');
+  const mailsAvant = sc.mails.length;
+  assert.equal(sc.appel({ jeton: e, action: 'fin', nom: '2026-04-09T03-07' }).etat, 'suspecte');
+  assert.equal(sc.mails.length, mailsAvant, 'pas de deuxième e-mail');
+  // Seul le code d'écriture peut l'appeler.
+  assert.equal(sc.appel({ jeton: sc.props.get('JETON_LECTURE'), action: 'fin', nom: '2026-04-08T03-07' }).erreur, 'accès refusé');
+});

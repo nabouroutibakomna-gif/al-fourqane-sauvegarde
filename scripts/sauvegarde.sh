@@ -52,6 +52,13 @@ fi
 
 exiger SUPABASE_DB_URL SUPABASE_URL SUPABASE_SERVICE_ROLE_KEY BACKUP_PASSPHRASE
 
+# Les serveurs de GitHub n'ont pas d'IPv6 : seule l'adresse « Session pooler » (port 5432) marche.
+# Le message ne montre jamais l'adresse elle-même (elle contient le mot de passe).
+etape "contrôle de l'adresse de la base"
+if [ "${CONTROLE_ADRESSE:-oui}" != "non" ]; then # « non » seulement dans les tests automatiques
+  python3 -I "$ICI/adresse.py" || exit 1
+fi
+
 # Une seule photo de la base : comptages, liste des fichiers et copie sont pris au même instant.
 etape "ouverture d'une photo cohérente de la base"
 coproc PSQL { "$PG_BIN/psql" "$SUPABASE_DB_URL" -qAtX -v ON_ERROR_STOP=1; }

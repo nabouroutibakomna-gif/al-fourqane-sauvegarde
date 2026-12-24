@@ -2,9 +2,10 @@
 // en mémoire, derrière un faux serveur « script.google.com » (POST puis redirection, comme Google).
 // Il simule aussi le stockage Supabase (téléchargement des fichiers).
 import { createHash, randomUUID } from 'node:crypto';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import vm from 'node:vm';
 
 const RACINE_TESTS = new URL('.', import.meta.url).pathname;
@@ -136,7 +137,7 @@ export function creerScript(options = {}) {
   return { s, fichiers, props, mails, journal, suppressions, quota, options, appel: (d) => JSON.parse(s.doPost({ postData: { contents: JSON.stringify(d) } }).texte) };
 }
 
-export function demarrerServeur(script, { port = 0, limiteRequeteMo = 50, stockage } = {}) {
+export function demarrerServeur(script, { port = 0, limiteRequeteMo = 50, stockage, cible } = {}) {
   const sorties = new Map();
   const serveur = createServer((req, res) => {
     const morceaux = [];
@@ -147,6 +148,12 @@ export function demarrerServeur(script, { port = 0, limiteRequeteMo = 50, stocka
         const corps = Buffer.concat(morceaux);
         if (corps.length > limiteRequeteMo * 2 ** 20) { res.writeHead(413); res.end(); return; }
         const sortie = script.s.doPost({ postData: { contents: corps.toString('utf8') } });
+        // Simule une réponse de Google perdue après que « fin » a bien été exécutée.
+        if (script.options.perdrePremiereFin && !script.finPerdue && JSON.parse(corps.toString('utf8')).action === 'fin') {
+          script.finPerdue = true;
+          req.socket.destroy();
+          return;
+        }
         const id = randomUUID();
         sorties.set(id, sortie.texte);
         res.writeHead(302, { Location: `/echo?id=${id}` });
@@ -159,6 +166,21 @@ export function demarrerServeur(script, { port = 0, limiteRequeteMo = 50, stocka
         return;
       }
       const pref = '/storage/v1/object/';
+      // Stockage de la NOUVELLE base (tests du secours) : enregistre le fichier et crée sa ligne,
+      // comme le vrai stockage Supabase (nouvelle « version », propriétaire vide).
+      if (req.method === 'POST' && cible && u.pathname.startsWith(pref)) {
+        if (req.headers.authorization !== 'Bearer ' + cible.cle) { res.writeHead(403); res.end(); return; }
+        const chemin = decodeURIComponent(u.pathname.slice(pref.length));
+        const [bucket, ...reste] = chemin.split('/');
+        const p = join(cible.dossier, chemin);
+        mkdirSync(dirname(p), { recursive: true });
+        writeFileSync(p, Buffer.concat(morceaux));
+        execFileSync(cible.psql, [cible.base, '-qAtX', '-v', 'ON_ERROR_STOP=1', '-v', 'b=' + bucket, '-v', 'n=' + reste.join('/'),
+          '-v', 't=' + (req.headers['content-type'] || '')], {
+          input: "insert into storage.objects (bucket_id, name, version, metadata) values (:'b', :'n', gen_random_uuid()::text, jsonb_build_object('mimetype', :'t')) on conflict (bucket_id, name) do update set version = excluded.version, metadata = excluded.metadata, owner = null;\n",
+        });
+        res.writeHead(200); res.end('{}'); return;
+      }
       if (req.method === 'GET' && stockage && u.pathname.startsWith(pref)) {
         if (req.headers.authorization !== 'Bearer ' + stockage.cle) { res.writeHead(403); res.end(); return; }
         const p = join(stockage.dossier, decodeURIComponent(u.pathname.slice(pref.length)));

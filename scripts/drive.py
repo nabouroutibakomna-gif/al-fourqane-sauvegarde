@@ -33,7 +33,7 @@ def appel(demande, jeton_env, essais=4):
             if rep.get("ok"):
                 return rep
             erreur = str(rep.get("erreur", "refus"))
-            if erreur in ("accès refusé", "cette copie existe déjà"):
+            if erreur in ("accès refusé", "cette copie existe déjà", "copie introuvable"):
                 break
         except (urllib.error.URLError, TimeoutError, ConnectionError, json.JSONDecodeError, OSError) as e:
             erreur = type(e).__name__
@@ -96,11 +96,15 @@ def envoyer(chemin, nom, comptages, fichiers):
     print("Copie déposée, contrôlée dans Drive et jugée valide.")
 
 
-def telecharger(sortie, fichier_nom):
+def telecharger(sortie, fichier_nom, voulue=""):
     liste = appel({"action": "liste"}, "DRIVE_JETON_LECTURE")["copies"]
     if not liste:
         raise Echec("aucune copie valide dans Drive")
     nom = liste[0]["nom"]
+    if voulue:
+        if voulue not in [c["nom"] for c in liste]:
+            raise Echec("cette copie n'existe pas ou n'est pas valide")
+        nom = voulue
     m = appel({"action": "manifeste", "nom": nom}, "DRIVE_JETON_LECTURE")["manifeste"]
     h = hashlib.sha256()
     with open(sortie, "wb") as f:
@@ -161,7 +165,7 @@ def main(args):
     if commande == "envoyer":
         envoyer(*args[1:5])
     elif commande == "telecharger":
-        telecharger(args[1], args[2])
+        telecharger(args[1], args[2], args[3] if len(args) > 3 else "")
     elif commande == "test-taille":
         test_taille()
     elif commande == "signaler-echec":

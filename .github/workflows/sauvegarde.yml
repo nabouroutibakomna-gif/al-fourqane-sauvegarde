@@ -28,7 +28,7 @@ jobs:
     outputs:
       verifier: ${{ steps.sauver.outputs.verifier }}
     steps:
-      - name: Récupérer les instructions (sans outil extérieur)
+      - name: Récupérer les instructions avec git (aucune action GitHub de tiers)
         run: |
           git init -q .
           git fetch -q --depth 1 "https://github.com/${GITHUB_REPOSITORY}.git" "${GITHUB_SHA}"
@@ -60,7 +60,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      - name: Récupérer les instructions (sans outil extérieur)
+      - name: Récupérer les instructions avec git (aucune action GitHub de tiers)
         run: |
           git init -q .
           git fetch -q --depth 1 "https://github.com/${GITHUB_REPOSITORY}.git" "${GITHUB_SHA}"
@@ -70,9 +70,15 @@ jobs:
           sudo apt-get install -y -qq postgresql-common > /dev/null
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y > /dev/null 2>&1
           sudo apt-get install -y -qq postgresql-client-17 > /dev/null
+      - name: Démarrer une base vide et temporaire (étape SANS aucun secret)
+        run: bash scripts/base-temporaire.sh demarrer
       - name: Vérifier la copie qui vient d'être déposée
         env:
           DRIVE_URL: ${{ secrets.DRIVE_URL }}
           DRIVE_JETON_LECTURE: ${{ secrets.DRIVE_JETON_LECTURE }}
           BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+          VERIF_DB: postgresql://supabase_admin:postgres@127.0.0.1:54322
         run: bash scripts/verification.sh
+      - name: Supprimer la base temporaire (étape SANS aucun secret)
+        if: always()
+        run: bash scripts/base-temporaire.sh arreter

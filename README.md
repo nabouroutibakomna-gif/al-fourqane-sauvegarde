@@ -8,7 +8,7 @@ l'application, ni aucune donnée, ni aucun secret, ni aucune copie (même chiffr
 | Quand | Programme | Ce qu'il fait |
 |---|---|---|
 | Chaque nuit, 3 h 07 | `sauvegarde.yml` (+ vérification immédiate après la toute première copie) | Photo cohérente de la base (comptes, élèves, messages…) et de tous les fichiers, chiffrée (AES-256, votre phrase secrète), envoyée par morceaux dans votre Google Drive. Chaque morceau est contrôlé (SHA-256) à l'arrivée. |
-| Chaque dimanche, 5 h 07 | `verification.yml` | Relit depuis Drive la dernière copie **réellement stockée**, contrôle son empreinte, la déchiffre, la restaure dans une base vide et temporaire, compare chaque table et chaque fichier. La vraie base n'est jamais touchée. |
+| Chaque dimanche, 5 h 07 | `verification.yml` | Démarre une base vide et temporaire (étape sans secret), relit depuis Drive la dernière copie **réellement stockée**, contrôle son empreinte, la déchiffre, la restaure dans une base vide et temporaire, compare chaque table et chaque fichier. La vraie base n'est jamais touchée. |
 | Le 1er et le 15 du mois | `maintien.yml` | Écrit la date dans `etat/dernier-passage.txt` et réactive les programmes, pour que GitHub ne les arrête pas après 60 jours. |
 | Chaque matin, 10 h | script Google | Vous écrit si aucune copie n'est arrivée depuis 30 h, si aucune vérification n'a réussi depuis 8 jours, ou s'il reste moins de 2 Go dans Drive. |
 
@@ -34,18 +34,45 @@ l'application, ni aucune donnée, ni aucun secret, ni aucune copie (même chiffr
 
 - Lancement uniquement par l'horaire ou à la main par le propriétaire. Aucun déclenchement
   par une demande de modification (pull request).
-- Aucun outil extérieur : le code est récupéré avec `git`. Aucun artefact, aucun cache.
+- Aucune action GitHub de tiers et aucun paquet npm : le code est récupéré avec `git`.
+  Ce qui vient de l'extérieur, et rien d'autre :
+  - les outils PostgreSQL 17 (dépôt officiel apt.postgresql.org), installés AVANT que les
+    secrets n'arrivent ;
+  - pour la vérification, l'image Docker officielle `supabase/postgres` (même version que la
+    base réelle), démarrée et supprimée dans des étapes **sans aucun secret** ; elle tourne
+    isolée dans son conteneur.
+- Aucun artefact, aucun cache.
 - Le journal est public : il n'affiche que les étapes. Les détails d'erreur partent par e-mail privé.
 - Le script Google n'a que le droit `drive.file` : il ne voit que le dossier qu'il a créé.
 - Deux codes distincts : écriture (dépôt) et lecture (vérification). Ils ne sont envoyés
   nulle part : on les affiche un par un dans le journal du script Google pour les copier.
 - Rien ne se lance tant que la variable `SAUVEGARDE_ACTIVE` ne vaut pas `oui`.
+- L'action « fin » est répétable : si la réponse de Google se perd, le nouvel essai reçoit l'état déjà décidé.
 
 ## Secrets GitHub (Settings → Secrets and variables → Actions)
 
-`DRIVE_URL`, `DRIVE_JETON_ECRITURE`, `DRIVE_JETON_LECTURE`, `BACKUP_PASSPHRASE`,
-`BACKUP_DB_URL`, `BACKUP_SERVICE_ROLE_KEY`.
-Variables : `SAUVEGARDE_ACTIVE` (`oui` pour démarrer) et, facultative, `MORCEAU_MO` (taille des morceaux, 8 par défaut).
+| Secret | Où le trouver |
+|---|---|
+| `DRIVE_URL` | adresse de l'application web du script Google (Déployer → Gérer les déploiements) |
+| `DRIVE_JETON_ECRITURE` | script Google → lancer `afficherCodeEcriture` → copier depuis le journal |
+| `DRIVE_JETON_LECTURE` | script Google → lancer `afficherCodeLecture` → copier depuis le journal |
+| `BACKUP_PASSPHRASE` | votre phrase secrète écrite sur papier |
+| `BACKUP_DB_URL` | Supabase → **Connect** → **Session pooler** (port **5432**), avec le mot de passe de la base |
+| `BACKUP_SERVICE_ROLE_KEY` | Supabase → Project Settings → API Keys → clé secrète (service_role) |
+
+**`BACKUP_DB_URL` doit être l'adresse « Session pooler »** : elle ressemble à
+`postgresql://postgres.<projet>:<mot de passe>@aws-…​.pooler.supabase.com:5432/postgres`.
+- PAS « Direct connection » (`db.<projet>.supabase.co`) : elle n'existe qu'en IPv6, et les
+  serveurs de GitHub n'ont pas d'IPv6.
+- PAS « Transaction pooler » (port 6543) : il ne permet pas une copie cohérente.
+- Si le mot de passe contient des signes comme `@ # / ?`, choisissez-en un nouveau fait
+  seulement de lettres et de chiffres.
+
+Le programme vérifie l'adresse avant de commencer et dit clairement ce qui ne va pas
+(sans jamais afficher l'adresse).
+
+Variables : `SAUVEGARDE_ACTIVE` (`oui` pour démarrer) et, facultative, `MORCEAU_MO`
+(taille des morceaux, 8 par défaut).
 
 ## Ce qui n'est pas dans la copie
 
@@ -54,13 +81,34 @@ ils sont décrits dans les migrations de l'application et doivent être ressaisi
 
 ## Restaurer après un sinistre
 
-1. Créer un nouveau projet Supabase (région eu-west-1) et y appliquer les migrations de l'application.
-2. Lancer `scripts/verification.sh` sur un ordinateur pour récupérer et déchiffrer la copie
-   (ou télécharger les morceaux du dossier Drive, les mettre bout à bout dans l'ordre, puis
-   `gpg --decrypt copie.gpg | tar -xf -`).
-3. `pg_restore --data-only --disable-triggers` du fichier `base.dump`, puis renvoyer les fichiers
-   listés dans `fichiers.tsv` vers le stockage.
-4. Ressaisir les secrets du coffre et vérifier les tâches planifiées.
+À faire sur un ordinateur (Linux, ou Windows avec WSL) qui a `git`, `python3`, `gpg` et les
+outils PostgreSQL 17. Rien n'écrit dans la base actuelle par défaut.
+
+1. **Récupérer la copie** (n'écrit dans aucune base) :
+   ```
+   DRIVE_URL=… DRIVE_JETON_LECTURE=… BACKUP_PASSPHRASE=… \
+     bash scripts/recuperer.sh ~/copie-al-fourqane [nom-de-la-copie]
+   ```
+   La copie est relue depuis Drive, chaque empreinte est contrôlée, puis elle est déchiffrée
+   dans le dossier choisi (dossier vide, privé). Sans nom, la plus récente copie valide.
+   **Ce dossier contient les données en clair : à supprimer après la restauration.**
+2. **Créer un projet Supabase neuf** (région eu-west-1) et y appliquer toutes les migrations
+   de l'application (dépôt de l'application, `supabase/migrations`).
+3. **Remettre les données et les fichiers** dans ce projet neuf :
+   ```
+   CIBLE_DB_URL=<Session pooler du NOUVEAU projet> \
+   CIBLE_SUPABASE_URL=https://<nouveau projet>.supabase.co CIBLE_SERVICE_ROLE_KEY=… \
+     bash scripts/restaurer.sh ~/copie-al-fourqane --base-neuve-confirmee
+   ```
+   Refus automatiques : sans `--base-neuve-confirmee` ; si la base contient déjà un compte ou
+   un fichier ; si l'adresse est celle du projet actuel ; s'il manque une table (migrations).
+   Le script vide les tables que les migrations ont pu remplir, remet toutes les lignes, compare
+   chaque table avec la copie, renvoie chaque fichier vers le stockage, puis leur remet leurs
+   propriétaires et dates d'origine. Si le renvoi des fichiers échoue, relancez avec
+   `--fichiers-seulement`.
+4. Ressaisir les secrets du coffre (`vault`), vérifier les tâches planifiées (`cron`), puis
+   brancher Vercel sur le nouveau projet.
+5. Supprimer le dossier de l'étape 1.
 
 ## Tests
 

@@ -394,7 +394,14 @@ const ACTIONS_ECRITURE = {
     verrou.waitLock(60000);
     try {
       const copie = trouverCopie(d.nom);
-      if (copie.etat !== 'en-cours') throw new Error('copie déjà terminée');
+      if (copie.etat !== 'en-cours') {
+        // « fin » est répétable : si la première réponse s'est perdue, le nouvel essai reçoit
+        // simplement l'état déjà décidé, sans rien refaire ni rien effacer.
+        return {
+          etat: copie.etat, raison: copie.raison, effacees: 0, repetee: true,
+          dejaVerifiee: !!proprietes().getProperty('DERNIERE_VERIFICATION'),
+        };
+      }
       const m = lireManifeste(copie.id);
       const stockes = lister(copie.id, 'id,name,size,sha256Checksum');
       let total = 0;

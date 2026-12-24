@@ -81,9 +81,47 @@ def verifier(tsv, dossier, liste_restauree):
     print(f"Fichiers vérifiés un par un : {len(attendus)}")
 
 
+def renvoyer(tsv, dossier, types_lst):
+    """Renvoie chaque fichier vers le stockage de la NOUVELLE base (secours)."""
+    base = os.environ["CIBLE_SUPABASE_URL"].rstrip("/")
+    cle = os.environ["CIBLE_SERVICE_ROLE_KEY"]
+    types = {}
+    with open(types_lst) as f:
+        for ligne in f:
+            morceaux = ligne.rstrip("\n").split(" ", 2)
+            if len(morceaux) == 3:
+                types[(morceaux[0], morceaux[1])] = morceaux[2]
+    envoyes = 0
+    with open(tsv) as f:
+        for ligne in f:
+            bucket, nom_hex, numero, _, _ = ligne.rstrip("\n").split("\t")
+            if numero == "absent":
+                continue
+            nom = bytes.fromhex(nom_hex).decode("utf-8")
+            with open(os.path.join(dossier, numero), "rb") as g:
+                contenu = g.read()
+            url = f"{base}/storage/v1/object/{urllib.parse.quote(bucket)}/{urllib.parse.quote(nom, safe='/')}"
+            entetes = {"Authorization": "Bearer " + cle, "apikey": cle, "x-upsert": "true",
+                       "Content-Type": types.get((bucket, nom_hex), "application/octet-stream")}
+            for essai in range(4):
+                try:
+                    req = urllib.request.Request(url, data=contenu, headers=entetes, method="POST")
+                    with urllib.request.urlopen(req, timeout=300):
+                        pass
+                    envoyes += 1
+                    break
+                except (urllib.error.URLError, TimeoutError, ConnectionError, OSError):
+                    time.sleep(3 * (essai + 1))
+            else:
+                raise SystemExit("Échec : un fichier n'a pas pu être renvoyé (vérifiez que les compartiments existent).")
+    print(f"  fichiers renvoyés : {envoyes}")
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "copier":
         copier(*sys.argv[2:5])
+    elif sys.argv[1] == "renvoyer":
+        renvoyer(*sys.argv[2:5])
     elif sys.argv[1] == "verifier":
         verifier(*sys.argv[2:5])
     else:

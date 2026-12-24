@@ -15,6 +15,7 @@ export function creerScript(options = {}) {
   const envois = new Map();
   const props = new Map();
   const mails = [];
+  const journal = [];
   let quota = { limit: options.limite ?? 15 * 2 ** 30, usageFixe: options.utilise ?? 0 };
 
   const octets = (buf) => Array.from(new Int8Array(buf.buffer, buf.byteOffset, buf.length));
@@ -59,17 +60,28 @@ export function creerScript(options = {}) {
       }
       if (m === 'post' && chemin === '/drive/v3/files') return reponse(200, { id: nouveauFichier(JSON.parse(o.payload)).id });
       if (m === 'get' && chemin === '/drive/v3/files') {
-        const parent = /'([^']+)' in parents/.exec(u.searchParams.get('q'))[1];
-        return reponse(200, { files: [...fichiers.values()].filter((f) => !f.trashed && f.parents.includes(parent)).map(vue) });
+        const q = u.searchParams.get('q');
+        const parent = /'([^']+)' in parents/.exec(q)[1];
+        const corbeille = /trashed = true/.test(q);
+        return reponse(200, { files: [...fichiers.values()].filter((f) => f.trashed === corbeille && f.parents.includes(parent)).map(vue) });
       }
       if (m === 'get' && chemin === '/drive/v3/about') {
-        const utilise = quota.usageFixe + [...fichiers.values()].reduce((s, f) => s + (f.content ? f.content.length : 0), 0);
-        return reponse(200, { storageQuota: { limit: String(quota.limit), usage: String(utilise) } });
+        // Comme Google : « usage » compte aussi la corbeille. Un dossier compte ses fichiers.
+        const dansCorbeille = (f) => f.trashed || f.parents.some((p) => fichiers.get(p) && dansCorbeille(fichiers.get(p)));
+        const tous = [...fichiers.values()].filter((f) => f.content);
+        const taille = (l) => l.reduce((s, f) => s + f.content.length, 0);
+        return reponse(200, { storageQuota: { limit: String(quota.limit), usage: String(quota.usageFixe + taille(tous)),
+          usageInDriveTrash: String(taille(tous.filter(dansCorbeille))) } });
       }
       const id = chemin.split('/').pop();
       const f = fichiers.get(id);
       if (!f) return reponse(404, {});
       if (m === 'get' && u.searchParams.get('alt') === 'media') return reponse(200, f.content);
+      if (m === 'delete') {
+        const effacer = (id2) => { [...fichiers.values()].filter((x) => x.parents.includes(id2)).forEach((x) => effacer(x.id)); fichiers.delete(id2); };
+        effacer(id);
+        return reponse(204, '');
+      }
       if (m === 'patch') {
         const c = JSON.parse(o.payload);
         if (c.appProperties) Object.assign(f.appProperties, c.appProperties);
@@ -82,6 +94,7 @@ export function creerScript(options = {}) {
 
   const contexte = {
     console,
+    Logger: { log: (t) => journal.push(String(t)) },
     UrlFetchApp,
     ScriptApp: {
       getOAuthToken: () => 'jeton-oauth',
@@ -115,10 +128,10 @@ export function creerScript(options = {}) {
     },
   };
   vm.createContext(contexte);
-  vm.runInContext(CODE + '\nthis.__ = { installer, doPost, surveiller, evaluerCopie, choisirASupprimer, alertesSurveillance, jetonValide, REGLES };', contexte);
+  vm.runInContext(CODE + '\nthis.__ = { installer, doPost, surveiller, afficherCodeEcriture, afficherCodeLecture, evaluerCopie, choisirASupprimer, alertesSurveillance, jetonValide, REGLES };', contexte);
   const s = contexte.__;
   s.installer();
-  return { s, fichiers, props, mails, quota, options };
+  return { s, fichiers, props, mails, journal, quota, options, appel: (d) => JSON.parse(s.doPost({ postData: { contents: JSON.stringify(d) } }).texte) };
 }
 
 export function demarrerServeur(script, { port = 0, limiteRequeteMo = 50, stockage } = {}) {

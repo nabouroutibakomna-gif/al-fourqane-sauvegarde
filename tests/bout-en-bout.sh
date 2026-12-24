@@ -35,11 +35,25 @@ create table public.profiles (id uuid primary key references auth.users(id), ful
 create table public.messages (id bigserial primary key, sender uuid references auth.users(id), body text);
 create table public.quran_verses (id int primary key, text_uthmani text);
 create table private.reglages (k text primary key, v text);
+create table public.users (id uuid primary key references auth.users(id));
+create table public.students (id uuid primary key references auth.users(id));
+create table public.teacher_students (id serial primary key, student uuid);
+create table public.daily_verses (id serial primary key, student uuid, verses text);
+create table public.memorization_progress (id serial primary key, student uuid);
+create table public.self_tests (id serial primary key, student uuid);
+create table public.notifications (id serial primary key, body text);
 insert into auth.users (email) select 'eleve' || g || '@exemple.test' from generate_series(1, 49) g;
 insert into public.profiles select id, 'Élève ' || email from auth.users;
 insert into public.messages (sender, body) select id, 'السلام عليكم ' || email from auth.users, generate_series(1, 20);
 insert into public.quran_verses select g, 'آية ' || g from generate_series(1, 6236) g;
 insert into private.reglages values ('a', 'b');
+insert into public.users select id from auth.users;
+insert into public.students select id from auth.users;
+insert into public.teacher_students (student) select id from auth.users;
+insert into public.daily_verses (student, verses) select id, '114:1-3' from auth.users, generate_series(1, 30);
+insert into public.memorization_progress (student) select id from auth.users, generate_series(1, 35);
+insert into public.self_tests (student) select id from auth.users, generate_series(1, 40);
+insert into public.notifications (body) select 'notif' from generate_series(1, 9987);
 insert into supabase_migrations.schema_migrations values ('1', array['select 1']);
 insert into storage.objects (bucket_id, name) values
   ('avatars', 'u1/photo.jpg'), ('recitations', 'u2/تلاوة 1.webm'), ('reading-audio', 'lecon/une page.mp3'),
@@ -66,6 +80,7 @@ etat() { curl -s http://127.0.0.1:58080/etat; }
 export NO_PROXY=127.0.0.1 no_proxy=127.0.0.1
 export DRIVE_URL=http://127.0.0.1:58080/exec
 export SUPABASE_DB_URL=$PROD SUPABASE_URL=http://127.0.0.1:58080 SUPABASE_SERVICE_ROLE_KEY=cle-service-test
+export GITHUB_OUTPUT="$T/sortie-github"
 export BACKUP_PASSPHRASE="mangue velo etoile pont sable essai" RUNNER_TEMP=$T MORCEAU_MO=1
 
 echo "1. Essai des tailles (Google simulé refusant plus de 11 Mo par envoi)"
@@ -80,6 +95,8 @@ bash "$DEPOT/scripts/sauvegarde.sh" > "$T/sortie" || { cat "$T/sortie"; ko "sauv
 grep -q 'jugée valide' "$T/sortie" || ko "copie non validée"
 [ "$(grep -c 'morceau .* déposé et contrôlé' "$T/sortie")" -ge 2 ] || ko "pas d'envoi en plusieurs morceaux"
 etat | grep -q '"etat":"valide"' || ko "copie absente du Drive simulé"
+grep -qx 'verifier=true' "$GITHUB_OUTPUT" || ko "la première copie doit demander une vérification immédiate"
+ok "première copie : vérification immédiate demandée"
 ok "copie chiffrée déposée en $(grep -c 'déposé et contrôlé' "$T/sortie") morceaux, empreintes contrôlées à l'arrivée"
 if grep -Eiq 'eleve|exemple\.test|السلام|photo\.jpg' "$T/sortie"; then ko "une donnée apparaît dans le journal"; fi
 ok "le journal ne contient aucune donnée"
@@ -89,6 +106,22 @@ export VERIF_DB="postgresql://postgres@127.0.0.1:55432"
 bash "$DEPOT/scripts/verification.sh" > "$T/sortie" || { cat "$T/sortie"; ko "vérification"; }
 grep -q 'Vérification réussie' "$T/sortie" || ko "vérification"
 ok "$(grep 'tables identiques' "$T/sortie" | xargs) ; $(grep 'Fichiers vérifiés' "$T/sortie" | xargs)"
+sleep 61
+: > "$GITHUB_OUTPUT"
+bash "$DEPOT/scripts/sauvegarde.sh" > /dev/null
+grep -qx 'verifier=false' "$GITHUB_OUTPUT" || ko "après une vérification réussie, pas de vérification en plus"
+ok "copies suivantes : pas de vérification en plus (celle du dimanche suffit)"
+
+echo "3 bis. Toutes les leçons perdues, total des lignes presque inchangé : copie suspecte"
+sleep 61
+"$PG_BIN/psql" "$PROD" -qX -c "begin; create table public.sauve_lecons as select * from public.daily_verses; delete from public.daily_verses; commit;" > /dev/null
+set +e; bash "$DEPOT/scripts/sauvegarde.sh" > "$T/sortie"; code=$?; set -e
+[ "$code" -ne 0 ] || ko "la perte des leçons aurait dû être signalée"
+etat | grep -q '"etat":"suspecte"' || ko "copie non marquée suspecte"
+etat | grep -q 'sauvegarde suspecte' || ko "e-mail d'alerte non envoyé"
+[ "$(etat | grep -o '"etat":"valide"' | wc -l)" -eq 2 ] || ko "les copies valides doivent rester"
+"$PG_BIN/psql" "$PROD" -qX -c "insert into public.daily_verses select * from public.sauve_lecons; drop table public.sauve_lecons;" > /dev/null
+ok "leçons vidées : copie suspecte, e-mail envoyé, aucun effacement"
 
 echo "4. Copie anormalement petite : gardée, signalée, aucun effacement"
 demarrer_simulateur

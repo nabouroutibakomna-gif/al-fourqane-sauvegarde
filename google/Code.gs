@@ -10,9 +10,9 @@
  *  - le code de LECTURE (vérification du dimanche) : relire une copie, donner le résultat.
  * Les copies sont chiffrées avant d'arriver ici : ce script ne peut pas les ouvrir.
  *
- * Règles de conservation : 30 copies quotidiennes + 1 copie par mois pendant 12 mois,
+ * Règles de conservation : 1 copie par jour pendant 30 jours + 1 copie par mois pendant 12 mois,
  * jamais moins de 7 copies valides, et RIEN n'est effacé si la nouvelle copie est vide,
- * incomplète ou anormalement petite.
+ * incomplète, anormalement petite, ou si une table importante est vidée ou perd plus de 20 %.
  */
 
 const NOM_DOSSIER = 'Al-Fourqane – sauvegardes';
@@ -25,6 +25,8 @@ const REGLES = {
   mensuelles: 12,
   minimum: 7,
   seuil: 0.5, // en dessous de la moitié des copies précédentes : copie « suspecte »
+  perteTable: 0.2, // une table importante qui perd plus de 20 % : copie « suspecte »
+  margeEnvoi: 500 * 1024 * 1024,
   alerteOctets: 2 * GO,
   retardHeures: 30,
   retardVerifJours: 8,
@@ -32,6 +34,12 @@ const REGLES = {
   suspecteJours: 30,
   maxMorceaux: 2000,
 };
+// Tables dont la perte serait grave (leçons, progrès, comptes, messages).
+const TABLES_SURVEILLEES = [
+  'auth.users', 'public.users', 'public.students', 'public.teacher_students',
+  'public.daily_verses', 'public.memorization_progress', 'public.self_tests', 'public.messages',
+];
+const NOM_TABLE = /^[a-z_]+\.[A-Za-z0-9_]+$/;
 const NOM_COPIE = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}$/;
 const NOM_TEST = /^test-\d{1,4}$/;
 const EMPREINTE = /^[0-9a-f]{64}$/;
@@ -47,10 +55,23 @@ function mediane(valeurs) {
   return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
 }
 
-/** Valide, ou suspecte (gardée, signalée, ne déclenche aucun effacement). */
-function evaluerCopie(nouvelle, precedentes) {
+/**
+ * Valide, ou suspecte (gardée, signalée, ne déclenche aucun effacement).
+ * precedentes : copies valides, les plus récentes d'abord.
+ * tablesAvant : nombre de lignes par table dans la dernière copie valide (ou null).
+ */
+function evaluerCopie(nouvelle, precedentes, tablesAvant) {
   if (!(nouvelle.taille > 0) || !(nouvelle.lignes > 0)) {
     return { etat: 'suspecte', raison: 'copie vide' };
+  }
+  const tables = nouvelle.tables || {};
+  for (const t of TABLES_SURVEILLEES) {
+    if (!(t in tables)) return { etat: 'suspecte', raison: 'table ' + t + ' absente de la copie' };
+    const avant = tablesAvant && t in tablesAvant ? tablesAvant[t] : 0;
+    if (avant > 0 && tables[t] === 0) return { etat: 'suspecte', raison: 'table ' + t + ' devenue vide' };
+    if (avant > 0 && tables[t] < (1 - REGLES.perteTable) * avant) {
+      return { etat: 'suspecte', raison: 'table ' + t + ' : ' + avant + ' lignes avant, ' + tables[t] + ' maintenant' };
+    }
   }
   const ref = precedentes.slice(0, REGLES.minimum);
   if (ref.length) {
@@ -64,17 +85,26 @@ function evaluerCopie(nouvelle, precedentes) {
   return { etat: 'valide', raison: '' };
 }
 
-/** Noms des copies à mettre à la corbeille. Appelé seulement après une nouvelle copie valide. */
+/**
+ * Noms des copies à mettre à la corbeille. Appelé seulement après une nouvelle copie valide.
+ * On compte par JOUR : la plus récente copie valide de chacun des 30 derniers jours qui en ont une.
+ * Plusieurs lancements le même jour ne chassent donc jamais les jours précédents.
+ */
 function choisirASupprimer(copies, maintenant) {
   const recentesDabord = (a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0);
   const valides = copies.filter((c) => c.etat === 'valide').sort(recentesDabord);
   if (valides.length < REGLES.minimum) return [];
 
-  const garder = new Set(valides.slice(0, Math.max(REGLES.quotidiennes, REGLES.minimum)).map((c) => c.nom));
-  const premiereDuMois = new Map();
-  for (const c of valides) premiereDuMois.set(c.date.slice(0, 7), c); // la dernière écrite est la plus ancienne du mois
-  Array.from(premiereDuMois.keys()).sort().reverse().slice(0, REGLES.mensuelles)
-    .forEach((mois) => garder.add(premiereDuMois.get(mois).nom));
+  const parJour = new Map(); // jour -> copie valide la plus récente de ce jour
+  for (const c of valides) if (!parJour.has(c.date.slice(0, 10))) parJour.set(c.date.slice(0, 10), c);
+  const jours = Array.from(parJour.keys()).sort().reverse();
+
+  const garder = new Set(valides.slice(0, REGLES.minimum).map((c) => c.nom));
+  jours.slice(0, REGLES.quotidiennes).forEach((j) => garder.add(parJour.get(j).nom));
+  const premierJourDuMois = new Map();
+  for (const j of jours) premierJourDuMois.set(j.slice(0, 7), j); // le dernier écrit est le plus ancien jour du mois
+  Array.from(premierJourDuMois.keys()).sort().reverse().slice(0, REGLES.mensuelles)
+    .forEach((mois) => garder.add(parJour.get(premierJourDuMois.get(mois)).nom));
 
   const ageJours = (d) => (maintenant - Date.parse(d)) / 864e5;
   const validesPlusRecentes = (d) => valides.filter((v) => v.date > d).length;
@@ -95,7 +125,12 @@ function alertesSurveillance(etat, maintenant) {
   const alertes = [];
   const heures = (d) => (d ? (maintenant - Date.parse(d)) / 36e5 : Infinity);
   if (heures(etat.derniereValide) > REGLES.retardHeures) alertes.push('retard');
-  if (heures(etat.derniereVerification) > REGLES.retardVerifJours * 24) alertes.push('verification');
+  if (etat.derniereVerification) {
+    if (heures(etat.derniereVerification) > REGLES.retardVerifJours * 24) alertes.push('verification');
+  } else if (etat.premiereValide && heures(etat.premiereValide) > REGLES.retardHeures) {
+    // Une vérification est lancée juste après la première copie : sans elle, il y a un problème.
+    alertes.push('verification');
+  }
   if (etat.libre < REGLES.alerteOctets) alertes.push('espace');
   return alertes;
 }
@@ -152,8 +187,8 @@ function deposer(nom, parent, octets) {
   return lireJson(api('put', lieu, undefined, octets)).id;
 }
 
-function lister(parent, champs) {
-  const q = encodeURIComponent("'" + parent + "' in parents and trashed = false");
+function lister(parent, champs, dansCorbeille) {
+  const q = encodeURIComponent("'" + parent + "' in parents and trashed = " + (dansCorbeille ? 'true' : 'false'));
   let page = '';
   let tout = [];
   do {
@@ -178,9 +213,46 @@ function mettreALaCorbeille(id) {
   modifier(id, { trashed: true });
 }
 
-function espaceLibre() {
+/**
+ * Espace libre réel. Pour Google, « usage » compte AUSSI la corbeille : une copie mise à la
+ * corbeille occupe encore de la place pendant 30 jours. On le calcule donc corbeille comprise.
+ */
+function espace() {
   const q = lireJson(api('get', DRIVE + '/about?fields=storageQuota')).storageQuota || {};
-  return q.limit ? Number(q.limit) - Number(q.usage) : Infinity;
+  return {
+    libre: q.limit ? Number(q.limit) - Number(q.usage) : Infinity,
+    corbeille: Number(q.usageInDriveTrash || 0),
+  };
+}
+
+function espaceLibre() {
+  return espace().libre;
+}
+
+/**
+ * Si la place manque pour une nouvelle copie, efface pour de bon les anciennes copies que
+ * les règles ont DÉJÀ mises à la corbeille (les plus anciennes d'abord). Jamais une copie gardée.
+ */
+function faireDeLaPlace(besoin) {
+  if (espaceLibre() >= besoin) return;
+  const jetees = lister(racine(), 'id,name,mimeType', true)
+    .filter((f) => f.mimeType === DOSSIER_MIME && NOM_COPIE.test(f.name))
+    .sort((a, b) => (a.name < b.name ? -1 : 1));
+  for (const f of jetees) {
+    api('delete', DRIVE + '/files/' + f.id);
+    if (espaceLibre() >= besoin) return;
+  }
+  throw new Error('espace Google Drive insuffisant');
+}
+
+function alerteEspace() {
+  const e = espace();
+  if (e.libre < REGLES.alerteOctets) {
+    prevenir('espace', 'espace Google Drive presque plein',
+      'Il reste ' + (e.libre / GO).toFixed(1) + ' Go libres dans votre Google Drive (moins de 2 Go).\n' +
+      'Dont ' + (e.corbeille / GO).toFixed(1) + ' Go occupés par la corbeille, qui se vide seule après 30 jours.\n' +
+      'Libérez de la place pour que les sauvegardes continuent.');
+  }
 }
 
 function proprietes() {
@@ -273,7 +345,16 @@ const ACTIONS_ECRITURE = {
       empreintes: d.empreintes,
       lignes: nombre(d.lignes, 0, 1e12),
       fichiers: nombre(d.fichiers, 0, 1e9),
+      tables: {},
     };
+    const tables = d.tables || {};
+    const noms = Object.keys(tables);
+    if (noms.length > 1000) throw new Error('trop de tables');
+    for (const t of noms) {
+      if (!NOM_TABLE.test(t)) throw new Error('nom de table invalide');
+      manifeste.tables[t] = nombre(tables[t], 0, 1e12);
+    }
+    faireDeLaPlace(manifeste.taille + REGLES.margeEnvoi);
     copies().filter((c) => c.nom === d.nom).forEach((c) => {
       if (c.etat !== 'en-cours') throw new Error('cette copie existe déjà');
       mettreALaCorbeille(c.id); // reprise d'un envoi interrompu
@@ -319,7 +400,8 @@ const ACTIONS_ECRITURE = {
       const precedentes = copies()
         .filter((c) => c.etat === 'valide' && c.nom !== copie.nom)
         .sort((a, b) => (a.date < b.date ? 1 : -1));
-      const ev = evaluerCopie({ taille: m.taille, lignes: m.lignes }, precedentes);
+      const tablesAvant = precedentes.length ? lireManifeste(precedentes[0].id).tables || null : null;
+      const ev = evaluerCopie({ taille: m.taille, lignes: m.lignes, tables: m.tables }, precedentes, tablesAvant);
       modifier(copie.id, { appProperties: { etat: ev.etat, taille: String(m.taille), lignes: String(m.lignes) } });
 
       let effacees = 0;
@@ -332,12 +414,11 @@ const ACTIONS_ECRITURE = {
           'Elle est gardée, mais aucune ancienne copie n’a été effacée.\n' +
           'Transférez ce message à la personne qui s’occupe de l’application.');
       }
-      const libre = espaceLibre();
-      if (libre < REGLES.alerteOctets) {
-        prevenir('espace', 'espace Google Drive presque plein',
-          'Il reste moins de 2 Go libres dans votre Google Drive. Libérez de la place pour que les sauvegardes continuent.');
-      }
-      return { etat: ev.etat, raison: ev.raison, effacees: effacees };
+      alerteEspace();
+      return {
+        etat: ev.etat, raison: ev.raison, effacees: effacees,
+        dejaVerifiee: !!proprietes().getProperty('DERNIERE_VERIFICATION'),
+      };
     } finally {
       verrou.releaseLock();
     }
@@ -447,6 +528,7 @@ function surveiller() {
   const valides = copies().filter((c) => c.etat === 'valide').sort((a, b) => (a.date < b.date ? 1 : -1));
   const alertes = alertesSurveillance({
     derniereValide: valides.length ? valides[0].date : null,
+    premiereValide: valides.length ? valides[valides.length - 1].date : null,
     derniereVerification: proprietes().getProperty('DERNIERE_VERIFICATION'),
     libre: espaceLibre(),
   }, Date.now());
@@ -460,10 +542,7 @@ function surveiller() {
       'La vérification hebdomadaire des sauvegardes n’a pas réussi depuis plus de 8 jours.\n' +
       'Prévenez la personne qui s’occupe de l’application.');
   }
-  if (alertes.indexOf('espace') >= 0) {
-    prevenir('espace', 'espace Google Drive presque plein',
-      'Il reste moins de 2 Go libres dans votre Google Drive. Libérez de la place pour que les sauvegardes continuent.');
-  }
+  if (alertes.indexOf('espace') >= 0) alerteEspace();
 }
 
 function nouveauCode() {
@@ -479,10 +558,18 @@ function installer() {
   if (!ScriptApp.getProjectTriggers().some((t) => t.getHandlerFunction() === 'surveiller')) {
     ScriptApp.newTrigger('surveiller').timeBased().everyDays(1).atHour(10).create();
   }
-  MailApp.sendEmail(emailProprietaire(), 'Al-Fourqane – vos deux codes de sauvegarde',
-    'Gardez ce message privé. Ne le transférez à personne.\n\n' +
-    'Code d’écriture (secret GitHub DRIVE_JETON_ECRITURE) :\n' + p.getProperty('JETON_ECRITURE') + '\n\n' +
-    'Code de lecture (secret GitHub DRIVE_JETON_LECTURE) :\n' + p.getProperty('JETON_LECTURE') + '\n');
+  Logger.log('Installation terminée. Les codes ne sont envoyés nulle part : ' +
+    'lancez « afficherCodeEcriture » puis « afficherCodeLecture » pour les copier un par un.');
+}
+
+/** Affiche le code d'écriture dans le journal d'exécution, pour le copier dans le secret GitHub DRIVE_JETON_ECRITURE. */
+function afficherCodeEcriture() {
+  Logger.log(proprietes().getProperty('JETON_ECRITURE'));
+}
+
+/** Affiche le code de lecture dans le journal d'exécution, pour le copier dans le secret GitHub DRIVE_JETON_LECTURE. */
+function afficherCodeLecture() {
+  Logger.log(proprietes().getProperty('JETON_LECTURE'));
 }
 
 /** Si un code a fuité : en crée deux nouveaux (il faudra mettre à jour les secrets GitHub). */

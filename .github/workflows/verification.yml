@@ -6,6 +6,7 @@ on:
     - cron: "7 5 * * 0"
   workflow_dispatch:
 
+# Rien ne se lance tant que la variable SAUVEGARDE_ACTIVE ne vaut pas « oui ».
 permissions: {}
 
 concurrency:
@@ -14,7 +15,7 @@ concurrency:
 
 jobs:
   verification:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && vars.SAUVEGARDE_ACTIVE == 'oui'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:

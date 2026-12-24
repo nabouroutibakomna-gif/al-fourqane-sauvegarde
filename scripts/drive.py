@@ -59,7 +59,20 @@ def taille_morceau():
     return max(1, int(mo * 1024 * 1024))
 
 
-def envoyer(chemin, nom, lignes, fichiers):
+def lire_comptages(chemin):
+    """lignes.tsv : « schema.table|nombre » par ligne. Noms de tables et nombres seulement."""
+    tables = {}
+    with open(chemin) as f:
+        for ligne in f:
+            ligne = ligne.strip()
+            if ligne:
+                nom, n = ligne.rsplit("|", 1)
+                tables[nom] = int(n)
+    return tables
+
+
+def envoyer(chemin, nom, comptages, fichiers):
+    tables = lire_comptages(comptages)
     t = taille_morceau()
     empreintes = [sha(b) for b in morceaux(chemin, t)]
     h = hashlib.sha256()
@@ -67,12 +80,16 @@ def envoyer(chemin, nom, lignes, fichiers):
         h.update(b)
     appel({"action": "debut", "nom": nom, "taille": os.path.getsize(chemin), "sha256": h.hexdigest(),
            "morceaux": len(empreintes), "empreintes": empreintes,
-           "lignes": int(lignes), "fichiers": int(fichiers)}, "DRIVE_JETON_ECRITURE")
+           "lignes": sum(tables.values()), "tables": tables, "fichiers": int(fichiers)}, "DRIVE_JETON_ECRITURE")
     for i, b in enumerate(morceaux(chemin, t)):
         appel({"action": "morceau", "nom": nom, "index": i,
                "donnees": base64.b64encode(b).decode()}, "DRIVE_JETON_ECRITURE")
         print(f"  morceau {i + 1}/{len(empreintes)} déposé et contrôlé")
     rep = appel({"action": "fin", "nom": nom}, "DRIVE_JETON_ECRITURE")
+    sortie = os.environ.get("GITHUB_OUTPUT")
+    if sortie:  # première vraie copie : la vérification est lancée tout de suite après
+        with open(sortie, "a") as f:
+            f.write(f"verifier={'false' if rep.get('dejaVerifiee') else 'true'}\n")
     if rep.get("etat") != "valide":
         print("Copie déposée mais jugée anormale : elle est gardée, rien n'a été effacé.")
         sys.exit(2)

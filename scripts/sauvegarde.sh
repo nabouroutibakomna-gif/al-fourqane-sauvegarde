@@ -91,10 +91,10 @@ wait "$PSQL_PROC"
 etape "copie des fichiers"
 python3 -I "$ICI/fichiers.py" copier "$W/objets.lst" "$W/fichiers" "$W/fichiers.tsv"
 
-LIGNES=$(awk -F'|' '{ s += $2 } END { print s + 0 }' "$W/lignes.tsv")
 NFICHIERS=$(wc -l < "$W/objets.lst" | tr -d ' ')
 
 etape "chiffrement"
+cp "$W/lignes.tsv" "$T/lignes.tsv" # noms de tables et nombres seulement, pour les contrôles du script Google
 tar -C "$W" -cf - . |
   gpg --batch --yes --quiet --pinentry-mode loopback --passphrase-fd 3 \
     --symmetric --cipher-algo AES256 --s2k-digest-algo SHA512 --s2k-count 65011712 \
@@ -110,5 +110,5 @@ grep -qx './fichiers.tsv' "$T/contenu"
 
 etape "envoi dans Google Drive, morceau par morceau"
 NOM=$(date -u +%Y-%m-%dT%H-%M)
-python3 -I "$ICI/drive.py" envoyer "$T/copie.gpg" "$NOM" "$LIGNES" "$NFICHIERS"
+python3 -I "$ICI/drive.py" envoyer "$T/copie.gpg" "$NOM" "$T/lignes.tsv" "$NFICHIERS"
 echo "Sauvegarde terminée."

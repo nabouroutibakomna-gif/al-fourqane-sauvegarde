@@ -7,18 +7,24 @@ l'application, ni aucune donnée, ni aucun secret, ni aucune copie (même chiffr
 
 | Quand | Programme | Ce qu'il fait |
 |---|---|---|
-| Chaque nuit, 3 h 07 | `sauvegarde.yml` | Photo cohérente de la base (comptes, élèves, messages…) et de tous les fichiers, chiffrée (AES-256, votre phrase secrète), envoyée par morceaux dans votre Google Drive. Chaque morceau est contrôlé (SHA-256) à l'arrivée. |
+| Chaque nuit, 3 h 07 | `sauvegarde.yml` (+ vérification immédiate après la toute première copie) | Photo cohérente de la base (comptes, élèves, messages…) et de tous les fichiers, chiffrée (AES-256, votre phrase secrète), envoyée par morceaux dans votre Google Drive. Chaque morceau est contrôlé (SHA-256) à l'arrivée. |
 | Chaque dimanche, 5 h 07 | `verification.yml` | Relit depuis Drive la dernière copie **réellement stockée**, contrôle son empreinte, la déchiffre, la restaure dans une base vide et temporaire, compare chaque table et chaque fichier. La vraie base n'est jamais touchée. |
 | Le 1er et le 15 du mois | `maintien.yml` | Écrit la date dans `etat/dernier-passage.txt` et réactive les programmes, pour que GitHub ne les arrête pas après 60 jours. |
 | Chaque matin, 10 h | script Google | Vous écrit si aucune copie n'est arrivée depuis 30 h, si aucune vérification n'a réussi depuis 8 jours, ou s'il reste moins de 2 Go dans Drive. |
 
 ## Conservation (script Google)
 
-- 30 copies quotidiennes et 1 copie par mois pendant 12 mois.
+- Une copie par jour pendant 30 jours (la plus récente du jour ; plusieurs lancements le même
+  jour ne chassent jamais les jours précédents) et 1 copie par mois pendant 12 mois.
 - Jamais moins de 7 copies valides.
-- Une copie vide, incomplète, ou deux fois plus petite que les précédentes est gardée,
-  signalée par e-mail, et **n'entraîne aucun effacement**.
-- Les copies effacées passent par la corbeille de Drive (récupérables 30 jours).
+- Copie **suspecte** (gardée, signalée par e-mail, **aucun effacement**) si elle est vide,
+  incomplète, deux fois plus petite que les précédentes, ou si l'une de ces tables est vidée ou
+  perd plus de 20 % par rapport à la dernière copie valide : `auth.users`, `users`, `students`,
+  `teacher_students`, `daily_verses`, `memorization_progress`, `self_tests`, `messages`.
+- Les copies effacées passent par la corbeille de Drive (récupérables 30 jours). La corbeille
+  compte dans l'espace utilisé : le calcul de l'espace libre l'inclut. Si la place manque pour
+  une nouvelle copie, seules les copies déjà mises à la corbeille par ces règles sont effacées
+  pour de bon, les plus anciennes d'abord, juste ce qu'il faut. Sinon la copie est refusée.
 
 ## Sécurité
 
@@ -27,13 +33,15 @@ l'application, ni aucune donnée, ni aucun secret, ni aucune copie (même chiffr
 - Aucun outil extérieur : le code est récupéré avec `git`. Aucun artefact, aucun cache.
 - Le journal est public : il n'affiche que les étapes. Les détails d'erreur partent par e-mail privé.
 - Le script Google n'a que le droit `drive.file` : il ne voit que le dossier qu'il a créé.
-- Deux codes distincts : écriture (dépôt) et lecture (vérification).
+- Deux codes distincts : écriture (dépôt) et lecture (vérification). Ils ne sont envoyés
+  nulle part : on les affiche un par un dans le journal du script Google pour les copier.
+- Rien ne se lance tant que la variable `SAUVEGARDE_ACTIVE` ne vaut pas `oui`.
 
 ## Secrets GitHub (Settings → Secrets and variables → Actions)
 
 `DRIVE_URL`, `DRIVE_JETON_ECRITURE`, `DRIVE_JETON_LECTURE`, `BACKUP_PASSPHRASE`,
 `BACKUP_DB_URL`, `BACKUP_SERVICE_ROLE_KEY`.
-Variable facultative : `MORCEAU_MO` (taille des morceaux, 8 par défaut).
+Variables : `SAUVEGARDE_ACTIVE` (`oui` pour démarrer) et, facultative, `MORCEAU_MO` (taille des morceaux, 8 par défaut).
 
 ## Ce qui n'est pas dans la copie
 

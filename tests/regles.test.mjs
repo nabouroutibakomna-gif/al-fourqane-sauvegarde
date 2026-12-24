@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { createHash } from 'node:crypto';
 import { creerScript } from './simulateur.mjs';
 
 const { s } = creerScript();
@@ -7,26 +8,86 @@ const { s } = creerScript();
 const egal = (a, b) => assert.equal(JSON.stringify(a), JSON.stringify(b));
 const jour = (n) => new Date(Date.UTC(2027, 0, 1) + n * 864e5).toISOString();
 const copie = (n, etat = 'valide', taille = 1000, lignes = 5000) => ({ nom: 'c' + n, date: jour(n), etat, taille, lignes });
+// Comptages proches de la vraie base : notifications et versets font plus de la moitié des lignes.
+const TABLES = {
+  'auth.users': 51, 'public.users': 51, 'public.students': 49, 'public.teacher_students': 47,
+  'public.daily_verses': 1631, 'public.memorization_progress': 1827, 'public.self_tests': 2093,
+  'public.messages': 375, 'public.notifications': 9987, 'public.quran_verses': 6236,
+};
+const total = (t) => Object.values(t).reduce((a, b) => a + b, 0);
+const avec = (changements) => ({ ...TABLES, ...changements });
+const nouvelle = (tables, taille = 1000) => ({ taille, lignes: total(tables), tables });
 
 test('une copie vide est suspecte', () => {
-  assert.equal(s.evaluerCopie({ taille: 0, lignes: 10 }, []).etat, 'suspecte');
-  assert.equal(s.evaluerCopie({ taille: 10, lignes: 0 }, []).etat, 'suspecte');
+  assert.equal(s.evaluerCopie({ taille: 0, lignes: 10, tables: TABLES }, [], null).etat, 'suspecte');
+  assert.equal(s.evaluerCopie({ taille: 10, lignes: 0, tables: TABLES }, [], null).etat, 'suspecte');
 });
 
 test('la première copie normale est valide', () => {
-  assert.equal(s.evaluerCopie({ taille: 10, lignes: 10 }, []).etat, 'valide');
+  assert.equal(s.evaluerCopie(nouvelle(TABLES), [], null).etat, 'valide');
 });
 
 test('une copie de moins de la moitié des précédentes est suspecte', () => {
-  const prec = [copie(1), copie(2), copie(3)];
-  assert.equal(s.evaluerCopie({ taille: 499, lignes: 5000 }, prec).etat, 'suspecte');
-  assert.equal(s.evaluerCopie({ taille: 1000, lignes: 2400 }, prec).etat, 'suspecte');
-  assert.equal(s.evaluerCopie({ taille: 600, lignes: 4000 }, prec).etat, 'valide');
+  const prec = [copie(1, 'valide', 1000, total(TABLES)), copie(2, 'valide', 1000, total(TABLES))];
+  assert.equal(s.evaluerCopie(nouvelle(TABLES, 499), prec, TABLES).etat, 'suspecte');
+  assert.equal(s.evaluerCopie(nouvelle(TABLES, 600), prec, TABLES).etat, 'valide');
+});
+
+test('point 1 : la perte de toutes les leçons est détectée, même si le total reste élevé', () => {
+  const prec = [copie(1, 'valide', 1000, total(TABLES))];
+  const sansLecons = avec({ 'public.daily_verses': 0 });
+  assert.ok(total(sansLecons) > 0.9 * total(TABLES), 'le total seul ne verrait rien');
+  const r = s.evaluerCopie(nouvelle(sansLecons), prec, TABLES);
+  assert.equal(r.etat, 'suspecte');
+  assert.match(r.raison, /daily_verses/);
+});
+
+test('point 1 : chaque table surveillée vidée ou perdant plus de 20 % rend la copie suspecte', () => {
+  const surveillees = ['auth.users', 'public.users', 'public.students', 'public.teacher_students',
+    'public.daily_verses', 'public.memorization_progress', 'public.self_tests', 'public.messages'];
+  for (const t of surveillees) {
+    assert.equal(s.evaluerCopie(nouvelle(avec({ [t]: 0 })), [], TABLES).etat, 'suspecte', t + ' vide');
+    assert.equal(s.evaluerCopie(nouvelle(avec({ [t]: Math.floor(TABLES[t] * 0.79) })), [], TABLES).etat, 'suspecte', t + ' -21 %');
+    assert.equal(s.evaluerCopie(nouvelle(avec({ [t]: Math.ceil(TABLES[t] * 0.81) })), [], TABLES).etat, 'valide', t + ' -19 %');
+    const sans = { ...TABLES };
+    delete sans[t];
+    assert.equal(s.evaluerCopie(nouvelle(sans), [], TABLES).etat, 'suspecte', t + ' absente');
+  }
+});
+
+test('point 1 : une table non surveillée (notifications) peut baisser sans alerte', () => {
+  assert.equal(s.evaluerCopie(nouvelle(avec({ 'public.notifications': 7000 })), [], TABLES).etat, 'valide');
 });
 
 test('moins de 7 copies valides : rien n’est effacé, même très anciennes', () => {
   const c = [0, 100, 200, 300, 400, 500].map((n) => copie(n));
   egal(s.choisirASupprimer(c, Date.parse(jour(600))), []);
+});
+
+const aHeure = (n, h) => ({ nom: `c${n}-${h}`, date: new Date(Date.UTC(2027, 0, 1) + n * 864e5 + h * 36e5).toISOString(), etat: 'valide', taille: 1000, lignes: 5000 });
+
+test('point 2 : plusieurs lancements le même jour ne chassent jamais les jours précédents', () => {
+  // 40 jours avec une copie, puis 25 lancements le dernier jour.
+  const c = Array.from({ length: 40 }, (_, n) => aHeure(n, 3));
+  for (let h = 4; h < 24; h++) c.push(aHeure(39, h));
+  for (let m = 0; m < 5; m++) c.push({ ...aHeure(39, 23), nom: 'c39-23-' + m, date: aHeure(39, 23).date.replace(':00:00', `:1${m}:00`) });
+  const effacees = new Set(s.choisirASupprimer(c, Date.parse(jour(40))));
+  const gardees = c.filter((x) => !effacees.has(x.nom));
+  const jours = new Set(gardees.map((x) => x.date.slice(0, 10)));
+  for (let n = 10; n < 40; n++) assert.ok(jours.has(jour(n).slice(0, 10)), 'jour ' + n + ' gardé');
+  assert.equal(jours.size, 30 + 1, '30 derniers jours + la copie du mois de janvier'); // le 1er janvier est la copie mensuelle
+});
+
+test('point 2 : une seule copie comptée par jour, la plus récente', () => {
+  const c = [];
+  for (let n = 0; n < 35; n++) { c.push(aHeure(n, 3)); c.push(aHeure(n, 15)); }
+  const effacees = new Set(s.choisirASupprimer(c, Date.parse(jour(35))));
+  for (let n = 5; n < 35; n++) {
+    assert.ok(!effacees.has(`c${n}-15`), `copie de 15 h du jour ${n} gardée`);
+    if (n < 31) assert.ok(effacees.has(`c${n}-3`), `copie de 3 h du jour ${n} en double, effacée`);
+  }
+  // Les 7 copies les plus récentes restent toujours, même en double le même jour.
+  ['c34-15', 'c34-3', 'c33-15', 'c33-3', 'c32-15', 'c32-3', 'c31-15'].forEach((nom) => assert.ok(!effacees.has(nom), nom));
 });
 
 test('garde 30 quotidiennes + 1 par mois sur 12 mois, efface le reste', () => {
@@ -55,11 +116,65 @@ test('les envois interrompus sont nettoyés seulement après 3 jours et 7 copies
 
 test('surveillance : retard, vérification ancienne, espace faible', () => {
   const maintenant = Date.parse(jour(10));
-  egal(s.alertesSurveillance({ derniereValide: jour(9.5), derniereVerification: jour(5), libre: 3 * 2 ** 30 }, maintenant), []);
-  egal(s.alertesSurveillance({ derniereValide: jour(8), derniereVerification: jour(1), libre: 1 * 2 ** 30 }, maintenant),
+  egal(s.alertesSurveillance({ derniereValide: jour(9.5), premiereValide: jour(1), derniereVerification: jour(5), libre: 3 * 2 ** 30 }, maintenant), []);
+  egal(s.alertesSurveillance({ derniereValide: jour(8), premiereValide: jour(1), derniereVerification: jour(1), libre: 1 * 2 ** 30 }, maintenant),
     ['retard', 'verification', 'espace']);
-  egal(s.alertesSurveillance({ derniereValide: null, derniereVerification: null, libre: Infinity }, maintenant),
-    ['retard', 'verification']);
+  egal(s.alertesSurveillance({ derniereValide: null, premiereValide: null, derniereVerification: null, libre: Infinity }, maintenant),
+    ['retard']);
+});
+
+test('point 5 : pas de fausse alerte « aucune vérification » juste après la première copie', () => {
+  const maintenant = Date.parse(jour(10));
+  egal(s.alertesSurveillance({ derniereValide: jour(9.8), premiereValide: jour(9.8), derniereVerification: null, libre: Infinity }, maintenant), []);
+  // Mais si la vérification immédiate n'a jamais réussi, l'alerte arrive dès le lendemain.
+  egal(s.alertesSurveillance({ derniereValide: jour(9.8), premiereValide: jour(8), derniereVerification: null, libre: Infinity }, maintenant), ['verification']);
+});
+
+test('point 3 : les codes ne partent par aucun e-mail, ils s’affichent un par un dans le journal du script', () => {
+  const sc = creerScript();
+  assert.equal(sc.mails.length, 0);
+  sc.s.afficherCodeEcriture();
+  sc.s.afficherCodeLecture();
+  assert.equal(sc.journal[sc.journal.length - 2], sc.props.get('JETON_ECRITURE'));
+  assert.equal(sc.journal[sc.journal.length - 1], sc.props.get('JETON_LECTURE'));
+  assert.ok(!sc.journal[0].includes(sc.props.get('JETON_ECRITURE')));
+});
+
+const empreinte = (b) => createHash('sha256').update(b).digest('hex');
+function deposerCopie(sc, nom, octets) {
+  const e = sc.props.get('JETON_ECRITURE');
+  const r1 = sc.appel({ jeton: e, action: 'debut', nom, taille: octets.length, sha256: empreinte(octets), morceaux: 1,
+    empreintes: [empreinte(octets)], lignes: total(TABLES), fichiers: 0, tables: TABLES });
+  if (!r1.ok) return r1;
+  sc.appel({ jeton: e, action: 'morceau', nom, index: 0, donnees: octets.toString('base64') });
+  return sc.appel({ jeton: e, action: 'fin', nom });
+}
+
+test('point 4 : la corbeille compte dans l’espace utilisé, et seule notre corbeille est vidée en cas de besoin', () => {
+  const Mo = 2 ** 20;
+  const sc = creerScript({ limite: 2.6 * 2 ** 30, utilise: 0 });
+  sc.quota.usageFixe = sc.quota.limit - 1350 * Mo; // il reste 1,35 Go libres
+  // 8 copies valides de 100 Mo, sur 8 jours différents ; la plus ancienne part à la corbeille ensuite.
+  for (let n = 0; n < 8; n++) {
+    const r = deposerCopie(sc, `2027-01-0${n + 1}T03-07`, Buffer.alloc(100 * Mo, n + 1));
+    assert.equal(r.ok, true, r.erreur);
+    [...sc.fichiers.values()].filter((f) => f.name === `2027-01-0${n + 1}T03-07`)
+      .forEach((f) => { f.appProperties.date = `2027-01-0${n + 1}T03:07:00.000Z`; });
+  }
+  assert.ok(sc.mails.some((m) => /presque plein/.test(m.sujet) && /corbeille/.test(m.texte)), 'alerte avec la part de la corbeille');
+  // On jette 3 copies à la main : la place n'est PAS libérée tant qu'elles sont dans la corbeille.
+  const copiesValides = () => [...sc.fichiers.values()].filter((f) => /^2027/.test(f.name) && !f.trashed);
+  copiesValides().slice(0, 3).forEach((f) => { f.trashed = true; });
+  const r = deposerCopie(sc, '2027-01-09T03-07', Buffer.alloc(100 * Mo, 9));
+  assert.equal(r.ok, true, r.erreur);
+  assert.equal(copiesValides().length, 5 + 1, 'les copies gardées ne sont jamais effacées pour faire de la place');
+  const encoreEnCorbeille = [...sc.fichiers.values()].filter((f) => /^2027/.test(f.name) && f.trashed).length;
+  assert.equal(encoreEnCorbeille, 2, 'seule la plus ancienne copie jetée a été effacée pour de bon, juste ce qu’il fallait');
+  // Plus aucune place même corbeille vidée : la copie est refusée, sans rien toucher d'autre.
+  sc.quota.usageFixe = sc.quota.limit;
+  const refus = deposerCopie(sc, '2027-01-10T03-07', Buffer.alloc(Mo, 1));
+  assert.equal(refus.erreur, 'espace Google Drive insuffisant');
+  assert.equal(copiesValides().length, 6);
 });
 
 test('codes secrets : comparaison stricte', () => {

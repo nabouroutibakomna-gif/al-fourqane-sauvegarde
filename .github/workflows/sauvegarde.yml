@@ -13,6 +13,7 @@ on:
         options: [sauvegarde, test-taille]
         default: sauvegarde
 
+# Rien ne se lance tant que la variable SAUVEGARDE_ACTIVE ne vaut pas « oui ».
 permissions: {}
 
 concurrency:
@@ -21,9 +22,11 @@ concurrency:
 
 jobs:
   sauvegarde:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && vars.SAUVEGARDE_ACTIVE == 'oui'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    outputs:
+      verifier: ${{ steps.sauver.outputs.verifier }}
     steps:
       - name: Récupérer les instructions (sans outil extérieur)
         run: |
@@ -37,6 +40,7 @@ jobs:
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y > /dev/null 2>&1
           sudo apt-get install -y -qq postgresql-client-17 > /dev/null
       - name: Sauvegarder
+        id: sauver
         env:
           MODE: ${{ inputs.mode || 'sauvegarde' }}
           MORCEAU_MO: ${{ vars.MORCEAU_MO || '8' }}
@@ -48,3 +52,27 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.BACKUP_SERVICE_ROLE_KEY }}
           BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
         run: bash scripts/sauvegarde.sh "$MODE"
+
+  # Juste après la PREMIÈRE vraie copie : vérification immédiate (pas d'attente jusqu'au dimanche).
+  verification-premiere-copie:
+    needs: sauvegarde
+    if: needs.sauvegarde.outputs.verifier == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Récupérer les instructions (sans outil extérieur)
+        run: |
+          git init -q .
+          git fetch -q --depth 1 "https://github.com/${GITHUB_REPOSITORY}.git" "${GITHUB_SHA}"
+          git checkout -q FETCH_HEAD
+      - name: Installer PostgreSQL 17 (outils seulement)
+        run: |
+          sudo apt-get install -y -qq postgresql-common > /dev/null
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y > /dev/null 2>&1
+          sudo apt-get install -y -qq postgresql-client-17 > /dev/null
+      - name: Vérifier la copie qui vient d'être déposée
+        env:
+          DRIVE_URL: ${{ secrets.DRIVE_URL }}
+          DRIVE_JETON_LECTURE: ${{ secrets.DRIVE_JETON_LECTURE }}
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: bash scripts/verification.sh

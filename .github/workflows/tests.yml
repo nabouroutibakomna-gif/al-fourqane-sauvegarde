@@ -1,9 +1,8 @@
 name: Tests du programme de sauvegarde
 
 # Essais avec des données inventées et un faux Google Drive. Aucun secret utilisé.
+# Lancement seulement à la main.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions: {}

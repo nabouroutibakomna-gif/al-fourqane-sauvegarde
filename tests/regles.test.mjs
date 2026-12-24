@@ -141,14 +141,18 @@ test('point 3 : les codes ne partent par aucun e-mail, ils s’affichent un par 
 });
 
 const empreinte = (b) => createHash('sha256').update(b).digest('hex');
-function deposerCopie(sc, nom, octets) {
+function deposerCopie(sc, nom, octets, tables = TABLES) {
   const e = sc.props.get('JETON_ECRITURE');
   const r1 = sc.appel({ jeton: e, action: 'debut', nom, taille: octets.length, sha256: empreinte(octets), morceaux: 1,
-    empreintes: [empreinte(octets)], lignes: total(TABLES), fichiers: 0, tables: TABLES });
+    empreintes: [empreinte(octets)], lignes: total(tables), fichiers: 0, tables });
   if (!r1.ok) return r1;
+  // Date de la copie = son nom (les copies du test se suivent dans le temps).
+  [...sc.fichiers.values()].filter((f) => f.name === nom && !f.trashed)
+    .forEach((f) => { f.appProperties.date = nom.replace(/T(\d\d)-(\d\d)$/, 'T$1:$2:00.000Z'); });
   sc.appel({ jeton: e, action: 'morceau', nom, index: 0, donnees: octets.toString('base64') });
   return sc.appel({ jeton: e, action: 'fin', nom });
 }
+const etatDe = (sc, nom) => [...sc.fichiers.values()].find((f) => f.name === nom && !f.trashed).appProperties.etat;
 
 test('point 4 : la corbeille compte dans l’espace utilisé, et seule notre corbeille est vidée en cas de besoin', () => {
   const Mo = 2 ** 20;
@@ -156,23 +160,21 @@ test('point 4 : la corbeille compte dans l’espace utilisé, et seule notre cor
   sc.quota.usageFixe = sc.quota.limit - 1350 * Mo; // il reste 1,35 Go libres
   // 8 copies valides de 100 Mo, sur 8 jours différents ; la plus ancienne part à la corbeille ensuite.
   for (let n = 0; n < 8; n++) {
-    const r = deposerCopie(sc, `2027-01-0${n + 1}T03-07`, Buffer.alloc(100 * Mo, n + 1));
+    const r = deposerCopie(sc, `2026-01-0${n + 1}T03-07`, Buffer.alloc(100 * Mo, n + 1));
     assert.equal(r.ok, true, r.erreur);
-    [...sc.fichiers.values()].filter((f) => f.name === `2027-01-0${n + 1}T03-07`)
-      .forEach((f) => { f.appProperties.date = `2027-01-0${n + 1}T03:07:00.000Z`; });
   }
   assert.ok(sc.mails.some((m) => /presque plein/.test(m.sujet) && /corbeille/.test(m.texte)), 'alerte avec la part de la corbeille');
   // On jette 3 copies à la main : la place n'est PAS libérée tant qu'elles sont dans la corbeille.
-  const copiesValides = () => [...sc.fichiers.values()].filter((f) => /^2027/.test(f.name) && !f.trashed);
+  const copiesValides = () => [...sc.fichiers.values()].filter((f) => /^2026-01/.test(f.name) && !f.trashed);
   copiesValides().slice(0, 3).forEach((f) => { f.trashed = true; });
-  const r = deposerCopie(sc, '2027-01-09T03-07', Buffer.alloc(100 * Mo, 9));
+  const r = deposerCopie(sc, '2026-01-09T03-07', Buffer.alloc(100 * Mo, 9));
   assert.equal(r.ok, true, r.erreur);
   assert.equal(copiesValides().length, 5 + 1, 'les copies gardées ne sont jamais effacées pour faire de la place');
-  const encoreEnCorbeille = [...sc.fichiers.values()].filter((f) => /^2027/.test(f.name) && f.trashed).length;
+  const encoreEnCorbeille = [...sc.fichiers.values()].filter((f) => /^2026-01/.test(f.name) && f.trashed).length;
   assert.equal(encoreEnCorbeille, 2, 'seule la plus ancienne copie jetée a été effacée pour de bon, juste ce qu’il fallait');
   // Plus aucune place même corbeille vidée : la copie est refusée, sans rien toucher d'autre.
   sc.quota.usageFixe = sc.quota.limit;
-  const refus = deposerCopie(sc, '2027-01-10T03-07', Buffer.alloc(Mo, 1));
+  const refus = deposerCopie(sc, '2026-01-10T03-07', Buffer.alloc(Mo, 1));
   assert.equal(refus.erreur, 'espace Google Drive insuffisant');
   assert.equal(copiesValides().length, 6);
 });
@@ -192,4 +194,62 @@ test('un code de lecture ne peut pas déposer, un inconnu ne peut rien', () => {
   assert.equal(appel({ jeton: 'faux', action: 'liste' }).erreur, 'accès refusé');
   assert.equal(appel({ action: 'liste' }).erreur, 'accès refusé');
   assert.equal(appel({ jeton: lecture, action: 'liste' }).ok, true);
+});
+
+test('effacement définitif : seulement des copies déjà dans la corbeille, jamais une copie gardée', () => {
+  const Mo = 2 ** 20;
+  const sc = creerScript({ limite: 2 ** 30 });
+  sc.quota.usageFixe = sc.quota.limit - 1500 * Mo;
+  for (let n = 1; n <= 9; n++) assert.equal(deposerCopie(sc, `2026-02-0${n}T03-07`, Buffer.alloc(100 * Mo, n)).ok, true);
+  const dossiers = () => [...sc.fichiers.values()].filter((f) => /^2026-02/.test(f.name));
+  const gardees = dossiers().filter((f) => !f.trashed).map((f) => f.id);
+  dossiers().filter((f) => !f.trashed).slice(0, 2).forEach((f) => { f.trashed = true; }); // 2 jetées
+  const jetees = dossiers().filter((f) => f.trashed).map((f) => f.id);
+  // Il faut beaucoup de place : tout ce qui est dans la corbeille peut partir, rien d'autre.
+  sc.quota.usageFixe = sc.quota.limit - 900 * Mo;
+  const r = deposerCopie(sc, '2026-02-10T03-07', Buffer.alloc(300 * Mo, 7));
+  assert.ok(sc.suppressions.length > 0, 'au moins une copie de la corbeille effacée');
+  for (const d of sc.suppressions) {
+    assert.equal(d.dansLaCorbeille, true, d.nom + ' était dans la corbeille');
+    assert.ok(jetees.includes(d.id), d.nom + ' faisait partie des copies jetées');
+  }
+  for (const id of gardees.filter((x) => !jetees.includes(x))) assert.ok(sc.fichiers.has(id), 'copie gardée intacte');
+  // Même quand la corbeille est vide et la place manque : aucune copie gardée n'est effacée.
+  sc.quota.usageFixe = sc.quota.limit;
+  const avant = sc.suppressions.length;
+  assert.equal(deposerCopie(sc, '2026-02-11T03-07', Buffer.alloc(Mo, 1)).erreur, 'espace Google Drive insuffisant');
+  assert.equal(sc.suppressions.length, avant);
+  assert.ok(r.ok || r.erreur === 'espace Google Drive insuffisant');
+});
+
+test('baisse normale de plus de 20 % : suspecte jusqu’à ce que VOUS acceptiez une nouvelle référence', () => {
+  const sc = creerScript();
+  const ko = 1024;
+  const moinsDeleves = avec({ 'public.students': 30, 'auth.users': 32, 'public.users': 32, 'public.teacher_students': 29,
+    'public.daily_verses': 1000, 'public.memorization_progress': 1100, 'public.self_tests': 1250, 'public.messages': 220 });
+  for (let n = 1; n <= 3; n++) assert.equal(deposerCopie(sc, `2026-03-0${n}T03-07`, Buffer.alloc(100 * ko, n)).etat, 'valide');
+  // Départ de 19 élèves : les copies suivantes restent suspectes tant que rien n'est accepté.
+  assert.equal(deposerCopie(sc, '2026-03-04T03-07', Buffer.alloc(60 * ko, 4), moinsDeleves).etat, 'suspecte');
+  assert.equal(deposerCopie(sc, '2026-03-05T03-07', Buffer.alloc(60 * ko, 5), moinsDeleves).etat, 'suspecte');
+  // Rien ne l'accepte tout seul : ni une demande venue d'Internet, ni la surveillance quotidienne.
+  const e = sc.props.get('JETON_ECRITURE');
+  const l = sc.props.get('JETON_LECTURE');
+  for (const jeton of [e, l]) {
+    for (const action of ['accepterCopie', 'accepter', 'accepterDerniereCopieSuspecte']) {
+      assert.equal(sc.appel({ jeton, action, nom: '2026-03-05T03-07' }).erreur, 'accès refusé');
+    }
+  }
+  sc.s.surveiller();
+  assert.equal(etatDe(sc, '2026-03-05T03-07'), 'suspecte');
+  // Vous acceptez la plus récente : elle devient la référence, les suivantes sont valides.
+  sc.s.accepterDerniereCopieSuspecte();
+  assert.equal(etatDe(sc, '2026-03-05T03-07'), 'valide');
+  assert.equal(etatDe(sc, '2026-03-04T03-07'), 'suspecte', 'une seule copie acceptée, celle qui est nommée');
+  assert.match(sc.journal.join(' '), /2026-03-05T03-07 acceptée/);
+  assert.equal(deposerCopie(sc, '2026-03-06T03-07', Buffer.alloc(61 * ko, 6), moinsDeleves).etat, 'valide');
+  // Une vraie perte après la nouvelle référence est toujours détectée.
+  assert.equal(deposerCopie(sc, '2026-03-07T03-07', Buffer.alloc(61 * ko, 7), avec({ ...moinsDeleves, 'public.daily_verses': 0 })).etat, 'suspecte');
+  // On ne peut accepter qu'une copie suspecte existante, nommée précisément.
+  assert.throws(() => sc.s.accepterCopie('2026-03-06T03-07'), /n’est pas suspecte/);
+  assert.throws(() => sc.s.accepterCopie(''), /invalide/);
 });

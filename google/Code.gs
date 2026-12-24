@@ -135,6 +135,16 @@ function alertesSurveillance(etat, maintenant) {
   return alertes;
 }
 
+/**
+ * Copies valides servant de comparaison : on s'arrête à la dernière copie que le propriétaire
+ * a acceptée lui-même comme nouvelle référence (après une baisse normale, par exemple des départs d'élèves).
+ * precedentes : copies valides, les plus récentes d'abord.
+ */
+function depuisDerniereReference(precedentes) {
+  const i = precedentes.findIndex((c) => c.reference);
+  return i < 0 ? precedentes : precedentes.slice(0, i + 1);
+}
+
 function jetonValide(donne, attendu) {
   if (typeof donne !== 'string' || !attendu || donne.length !== attendu.length) return false;
   let x = 0;
@@ -277,6 +287,8 @@ function copies() {
         date: p.date || '1970-01-01T00:00:00.000Z',
         taille: Number(p.taille || 0),
         lignes: Number(p.lignes || 0),
+        reference: p.reference === 'oui',
+        raison: p.raison || '',
       };
     });
 }
@@ -397,12 +409,14 @@ const ACTIONS_ECRITURE = {
       }
       if (total !== m.taille) throw new Error('taille différente dans Drive');
 
-      const precedentes = copies()
+      const precedentes = depuisDerniereReference(copies()
         .filter((c) => c.etat === 'valide' && c.nom !== copie.nom)
-        .sort((a, b) => (a.date < b.date ? 1 : -1));
+        .sort((a, b) => (a.date < b.date ? 1 : -1)));
       const tablesAvant = precedentes.length ? lireManifeste(precedentes[0].id).tables || null : null;
       const ev = evaluerCopie({ taille: m.taille, lignes: m.lignes, tables: m.tables }, precedentes, tablesAvant);
-      modifier(copie.id, { appProperties: { etat: ev.etat, taille: String(m.taille), lignes: String(m.lignes) } });
+      modifier(copie.id, {
+        appProperties: { etat: ev.etat, taille: String(m.taille), lignes: String(m.lignes), raison: ev.raison.slice(0, 80) },
+      });
 
       let effacees = 0;
       if (ev.etat === 'valide') {
@@ -570,6 +584,45 @@ function afficherCodeEcriture() {
 /** Affiche le code de lecture dans le journal d'exécution, pour le copier dans le secret GitHub DRIVE_JETON_LECTURE. */
 function afficherCodeLecture() {
   Logger.log(proprietes().getProperty('JETON_LECTURE'));
+}
+
+// ---------------------------------------------------------------------------
+// À lancer VOUS-MÊME, depuis l'éditeur du script. Aucun déclencheur, aucune demande
+// venue d'Internet ne peut appeler ces fonctions.
+// ---------------------------------------------------------------------------
+
+/** Affiche les copies suspectes, avec leur raison. Ne change rien. */
+function voirCopiesSuspectes() {
+  const s = copies().filter((c) => c.etat === 'suspecte').sort((a, b) => (a.date < b.date ? 1 : -1));
+  if (!s.length) Logger.log('Aucune copie suspecte.');
+  s.forEach((c) => Logger.log(c.nom + ' : ' + (c.raison || 'raison non notée')));
+}
+
+/**
+ * Accepte une copie suspecte précise comme NOUVELLE RÉFÉRENCE, quand la baisse est normale
+ * (départ d'élèves, nettoyage voulu…). Les copies suivantes seront comparées à elle.
+ * N'efface rien.
+ */
+function accepterCopie(nom) {
+  if (typeof nom !== 'string' || !NOM_COPIE.test(nom)) throw new Error('Nom de copie invalide : ' + nom);
+  const copie = trouverCopie(nom);
+  if (copie.etat !== 'suspecte') throw new Error('La copie ' + nom + ' n’est pas suspecte (état : ' + copie.etat + ').');
+  lireManifeste(copie.id); // copie complète : son manifeste doit exister
+  modifier(copie.id, {
+    appProperties: { etat: 'valide', reference: 'oui', acceptee: new Date().toISOString().slice(0, 19) },
+  });
+  Logger.log('Copie ' + nom + ' acceptée comme nouvelle référence. Raison qui l’avait rendue suspecte : ' +
+    (copie.raison || 'non notée'));
+}
+
+/** Accepte la copie suspecte la plus récente (affiche son nom et sa raison). */
+function accepterDerniereCopieSuspecte() {
+  const s = copies().filter((c) => c.etat === 'suspecte').sort((a, b) => (a.date < b.date ? 1 : -1));
+  if (!s.length) {
+    Logger.log('Aucune copie suspecte : rien à accepter.');
+    return;
+  }
+  accepterCopie(s[0].nom);
 }
 
 /** Si un code a fuité : en crée deux nouveaux (il faudra mettre à jour les secrets GitHub). */

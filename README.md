@@ -21,6 +21,10 @@ l'application, ni aucune donnée, ni aucun secret, ni aucune copie (même chiffr
   incomplète, deux fois plus petite que les précédentes, ou si l'une de ces tables est vidée ou
   perd plus de 20 % par rapport à la dernière copie valide : `auth.users`, `users`, `students`,
   `teacher_students`, `daily_verses`, `memorization_progress`, `self_tests`, `messages`.
+- Baisse normale (départ d'élèves…) : les copies restent suspectes tant que vous n'avez pas,
+  vous-même, dans l'éditeur du script Google, lancé `voirCopiesSuspectes` puis
+  `accepterDerniereCopieSuspecte` (ou `accepterCopie("nom")`). La copie acceptée devient la
+  nouvelle référence. Ces fonctions ne sont jamais lancées toutes seules.
 - Les copies effacées passent par la corbeille de Drive (récupérables 30 jours). La corbeille
   compte dans l'espace utilisé : le calcul de l'espace libre l'inclut. Si la place manque pour
   une nouvelle copie, seules les copies déjà mises à la corbeille par ces règles sont effacées

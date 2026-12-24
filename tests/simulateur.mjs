@@ -16,6 +16,7 @@ export function creerScript(options = {}) {
   const props = new Map();
   const mails = [];
   const journal = [];
+  const suppressions = []; // effacements définitifs demandés à Drive
   let quota = { limit: options.limite ?? 15 * 2 ** 30, usageFixe: options.utilise ?? 0 };
 
   const octets = (buf) => Array.from(new Int8Array(buf.buffer, buf.byteOffset, buf.length));
@@ -78,6 +79,7 @@ export function creerScript(options = {}) {
       if (!f) return reponse(404, {});
       if (m === 'get' && u.searchParams.get('alt') === 'media') return reponse(200, f.content);
       if (m === 'delete') {
+        suppressions.push({ id, nom: f.name, dansLaCorbeille: f.trashed });
         const effacer = (id2) => { [...fichiers.values()].filter((x) => x.parents.includes(id2)).forEach((x) => effacer(x.id)); fichiers.delete(id2); };
         effacer(id);
         return reponse(204, '');
@@ -128,10 +130,10 @@ export function creerScript(options = {}) {
     },
   };
   vm.createContext(contexte);
-  vm.runInContext(CODE + '\nthis.__ = { installer, doPost, surveiller, afficherCodeEcriture, afficherCodeLecture, evaluerCopie, choisirASupprimer, alertesSurveillance, jetonValide, REGLES };', contexte);
+  vm.runInContext(CODE + '\nthis.__ = { installer, doPost, surveiller, afficherCodeEcriture, afficherCodeLecture, accepterCopie, accepterDerniereCopieSuspecte, voirCopiesSuspectes, evaluerCopie, choisirASupprimer, alertesSurveillance, jetonValide, REGLES };', contexte);
   const s = contexte.__;
   s.installer();
-  return { s, fichiers, props, mails, journal, quota, options, appel: (d) => JSON.parse(s.doPost({ postData: { contents: JSON.stringify(d) } }).texte) };
+  return { s, fichiers, props, mails, journal, suppressions, quota, options, appel: (d) => JSON.parse(s.doPost({ postData: { contents: JSON.stringify(d) } }).texte) };
 }
 
 export function demarrerServeur(script, { port = 0, limiteRequeteMo = 50, stockage } = {}) {

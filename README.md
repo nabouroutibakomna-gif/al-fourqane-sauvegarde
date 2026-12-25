@@ -102,6 +102,10 @@ outils PostgreSQL 17. Rien n'écrit dans la base actuelle par défaut.
    ```
    Refus automatiques : sans `--base-neuve-confirmee` ; si la base contient déjà un compte ou
    un fichier ; si l'adresse est celle du projet actuel ; s'il manque une table (migrations).
+   Sur un vrai projet, le rôle `postgres` n'a pas le droit d'écrire dans quelques tables
+   internes (`storage.buckets_vectors`, `storage.vector_indexes`) : si elles sont vides dans la
+   copie, elles sont laissées de côté ; sinon la restauration s'arrête AVANT d'écrire quoi que
+   ce soit, avec un avertissement qui nomme ces tables.
    Le script vide les tables que les migrations ont pu remplir, remet toutes les lignes, compare
    chaque table avec la copie, renvoie chaque fichier vers le stockage, puis leur remet leurs
    propriétaires et dates d'origine. Si le renvoi des fichiers échoue, relancez avec

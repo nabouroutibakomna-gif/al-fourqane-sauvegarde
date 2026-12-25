@@ -84,6 +84,41 @@ PY
     exit 1
   fi
 
+  # Sur un vrai projet Supabase, le rôle postgres n'a pas tous les droits sur certaines tables
+  # internes (par exemple storage.buckets_vectors et storage.vector_indexes). Une telle table est
+  # laissée de côté si elle est VIDE dans la copie ; sinon on s'arrête AVANT de rien écrire.
+  python3 -I - "$T/tables.txt" > "$T/droits.sql" << 'PY'
+import sys
+noms = [l.strip() for l in open(sys.argv[1]) if l.strip()]
+print("select n from (values " + ", ".join("('" + n.replace("'", "''") + "')" for n in noms) + ") v(n) "
+      "where not (has_table_privilege(quote_ident(split_part(n, '.', 1)) || '.' || quote_ident(split_part(n, '.', 2)), 'TRUNCATE') "
+      "and has_table_privilege(quote_ident(split_part(n, '.', 1)) || '.' || quote_ident(split_part(n, '.', 2)), 'INSERT')) order by n;")
+PY
+  psql_cible -f "$T/droits.sql" > "$T/sans-droits.txt"
+  if [ -s "$T/sans-droits.txt" ]; then
+    : > "$T/bloquantes.txt"
+    while IFS= read -r t; do
+      n=$(awk -F'|' -v t="$t" '$1 == t { print $2 }' "$SRC/lignes.tsv")
+      if [ "${n:-0}" = 0 ]; then
+        echo "  $t : pas de droit d'écriture pour ce rôle, mais vide dans la copie → laissée de côté."
+      else
+        echo "$t ($n lignes dans la copie)" >> "$T/bloquantes.txt"
+      fi
+    done < "$T/sans-droits.txt"
+    if [ -s "$T/bloquantes.txt" ]; then
+      echo "ATTENTION — restauration arrêtée, RIEN n'a été écrit dans la base cible."
+      echo "Ces tables contiennent des données dans la copie, mais ce rôle n'a pas le droit de les remplir :"
+      sed 's/^/  - /' "$T/bloquantes.txt"
+      echo "Demandez au support Supabase de vous donner ces droits, ou de remettre ces tables vous-même."
+      exit 1
+    fi
+    # Retire ces tables vides de la liste à remettre.
+    awk 'NR == FNR { sans[$0]; next } !($4 == "TABLE" && $5 == "DATA" && (($6 "." $7) in sans))' \
+      "$T/sans-droits.txt" "$T/a-remettre.lst" > "$T/a-remettre.2" && mv "$T/a-remettre.2" "$T/a-remettre.lst"
+    grep -vxF -f "$T/sans-droits.txt" "$T/tables.txt" > "$T/tables.2" || true
+    mv "$T/tables.2" "$T/tables.txt"
+  fi
+
   echo "2/4 Remise des données ($(wc -l < "$T/tables.txt" | tr -d ' ') tables)…"
   # Les migrations ont pu remplir certaines tables (versets, compartiments…) : on les vide d'abord
   # pour remettre exactement le contenu de la copie. La base est vérifiée neuve juste au-dessus.

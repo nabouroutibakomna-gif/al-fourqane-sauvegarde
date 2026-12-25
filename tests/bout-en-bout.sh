@@ -33,6 +33,9 @@ create table storage.buckets (id text primary key, name text);
 create table storage.objects (id uuid primary key default gen_random_uuid(), bucket_id text references storage.buckets(id), name text,
   owner uuid, owner_id text, version text, metadata jsonb, created_at timestamptz default now(), unique (bucket_id, name));
 create table storage.migrations (id int primary key, name text);
+-- Tables internes récentes de Supabase, sur lesquelles le rôle postgres n'a ni TRUNCATE ni INSERT.
+create table storage.buckets_vectors (id text primary key);
+create table storage.vector_indexes (id text primary key, bucket_id text);
 create table auth.schema_migrations (version text primary key);
 create table supabase_migrations.schema_migrations (version text primary key, statements text[]);
 create table public.profiles (id uuid primary key references auth.users(id), full_name text);
@@ -201,7 +204,22 @@ ok "refus : sans confirmation, projet actuel, base non neuve (base actuelle inta
 "$PG_BIN/psql" -qX "$CIBLE_BASE_TEST" -c "insert into public.quran_verses values (1, 'seed'), (2, 'seed');
   insert into storage.buckets values ('avatars', 'avatars'); insert into supabase_migrations.schema_migrations values ('1', array['x']);
   insert into storage.migrations values (1, 'init'); insert into auth.schema_migrations values ('20240101');" > /dev/null
-CIBLE_DB_URL="$CIBLE_BASE_TEST" CIBLE_SUPABASE_URL=http://127.0.0.1:58080 CIBLE_SERVICE_ROLE_KEY=cle-cible-test   bash "$DEPOT/scripts/restaurer.sh" "$R" --base-neuve-confirmee > "$T/sortie" 2>&1 || { cat "$T/sortie"; ko "restauration"; }
+# Rôle comme « postgres » sur un vrai projet : tous les droits sauf TRUNCATE et INSERT sur les 2 tables internes.
+droits_limites() {
+  "$PG_BIN/psql" -qX "$1" -v ON_ERROR_STOP=1 > /dev/null <<'SQL'
+do $$ begin if not exists (select from pg_roles where rolname = 'restaurateur') then create role restaurateur login; end if; end $$;
+grant set on parameter session_replication_role to restaurateur;
+do $$ begin execute format('grant create on database %I to restaurateur', current_database()); end $$;
+grant usage, create on schema public, private, auth, storage, supabase_migrations to restaurateur;
+grant all on all tables in schema public, private, auth, storage, supabase_migrations to restaurateur;
+grant all on all sequences in schema public, private, auth, storage, supabase_migrations to restaurateur;
+revoke truncate, insert on storage.buckets_vectors, storage.vector_indexes from restaurateur;
+SQL
+}
+droits_limites "$CIBLE_BASE_TEST"
+CIBLE_LIMITEE="postgresql://restaurateur@127.0.0.1:55432/neuve"
+[ "$("$PG_BIN/psql" -qAtX "$CIBLE_LIMITEE" -c "select has_table_privilege('storage.vector_indexes', 'INSERT')")" = f ] || ko "le rôle de test a trop de droits"
+CIBLE_DB_URL="$CIBLE_LIMITEE" CIBLE_SUPABASE_URL=http://127.0.0.1:58080 CIBLE_SERVICE_ROLE_KEY=cle-cible-test   bash "$DEPOT/scripts/restaurer.sh" "$R" --base-neuve-confirmee > "$T/sortie" 2>&1 || { cat "$T/sortie"; ko "restauration"; }
 # Comparaison complète avec la base d'origine (sauf tables internes laissées aux migrations).
 compter() { "$PG_BIN/psql" "$1" -qAtX -f "$DEPOT/scripts/compter.sql" | grep -vE '^(supabase_migrations\.|auth\.schema_migrations|storage\.migrations|storage\.objects)'; }
 diff <(compter "$PROD") <(compter "$CIBLE_BASE_TEST") > /dev/null || { diff <(compter "$PROD") <(compter "$CIBLE_BASE_TEST"); ko "lignes différentes"; }
@@ -214,10 +232,33 @@ for f in "avatars/u1/photo.jpg" "recitations/u2/تلاوة 1.webm" "reading-audi
 done
 proprios() { "$PG_BIN/psql" "$1" -qAtX -c "select string_agg(bucket_id || name || coalesce(owner::text, '-') || owner_id || created_at::date, ',' order by name) from storage.objects where name <> 'u3/fantome.jpg'"; }
 [ "$(proprios "$PROD")" = "$(proprios "$CIBLE_BASE_TEST")" ] || ko "propriétaires des fichiers non remis"
+cp "$T/sortie" "$T/sortie.restauration"
 grep -q '1 fichier(s) déjà absent(s)' "$T/sortie" || ko "fichier absent non signalé"
 ok "base neuve identique (lignes et contenu), 3 fichiers identiques, propriétaires et dates remis ; le fichier déjà absent est signalé"
 # Une deuxième restauration dans la même base est refusée : elle n'est plus neuve.
 if CIBLE_DB_URL="$CIBLE_BASE_TEST" bash "$DEPOT/scripts/restaurer.sh" "$R" --base-neuve-confirmee > /dev/null 2>&1; then ko "deuxième restauration acceptée"; fi
 ok "deuxième restauration refusée"
+grep -q 'storage.vector_indexes : pas de droit' "$T/sortie.restauration" || ko "table sans droit non signalée"
+grep -q 'storage.buckets_vectors : pas de droit' "$T/sortie.restauration" || ko "table sans droit non signalée"
+ok "rôle sans droits sur buckets_vectors et vector_indexes : tables vides laissées de côté, restauration réussie"
+
+echo "9. Une table sans droits mais NON vide dans la copie : arrêt avant toute écriture"
+sleep 61
+"$PG_BIN/psql" "$PROD" -qX -c "insert into storage.vector_indexes values ('index-1', 'avatars')" > /dev/null
+bash "$DEPOT/scripts/sauvegarde.sh" > /dev/null || ko "sauvegarde"
+R2="$T/recuperee-2"
+bash "$DEPOT/scripts/recuperer.sh" "$R2" > /dev/null || ko "récupération"
+"$PG_BIN/psql" "$PROD" -qX -c "create database neuve2" > /dev/null
+N2="postgresql://postgres@127.0.0.1:55432/neuve2"
+"$PG_BIN/pg_dump" -s "$PROD" -n public -n private -n auth -n storage -n supabase_migrations | "$PG_BIN/psql" -qX "$N2" > /dev/null 2>&1
+"$PG_BIN/psql" -qX "$N2" -c "insert into public.quran_verses values (1, 'seed')" > /dev/null
+droits_limites "$N2"
+if CIBLE_DB_URL="postgresql://restaurateur@127.0.0.1:55432/neuve2" bash "$DEPOT/scripts/restaurer.sh" "$R2" --base-neuve-confirmee > "$T/sortie" 2>&1; then
+  ko "la restauration aurait dû s'arrêter"
+fi
+grep -q "RIEN n'a été écrit" "$T/sortie" || { cat "$T/sortie"; ko "avertissement absent"; }
+grep -q "storage.vector_indexes (1 lignes dans la copie)" "$T/sortie" || ko "table non nommée dans l'avertissement"
+[ "$("$PG_BIN/psql" -qAtX "$N2" -c "select string_agg(text_uthmani, ',') from public.quran_verses")" = seed ] || ko "la base cible a été modifiée"
+ok "avertissement clair, table nommée, base cible intacte"
 
 echo "Tous les essais de bout en bout sont réussis."

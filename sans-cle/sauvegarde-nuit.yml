@@ -1,0 +1,46 @@
+# À placer dans al-fourqane- : .github/workflows/sauvegarde-nuit.yml (scripts dans sauvegarde/)
+name: Sauvegarde de nuit
+on:
+  schedule:
+    - cron: "7 3 * * *"
+  workflow_dispatch:
+    inputs:
+      accepter_baisse:
+        description: "Accepter une baisse normale (élèves partis…)"
+        type: boolean
+        default: false
+permissions: {}
+concurrency:
+  group: sauvegarde-nuit
+  cancel-in-progress: false
+jobs:
+  sauvegarde:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: write # déposer la copie chiffrée
+      id-token: write # prouver son identité à Supabase
+    steps:
+      - name: Récupérer les scripts (aucune action de tiers)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api "repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA" | tar -xz --strip-components=1 --wildcards '*/sauvegarde'
+      - name: Installer les outils
+        run: |
+          sudo apt-get install -y -qq postgresql-common > /dev/null
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y > /dev/null 2>&1
+          sudo apt-get install -y -qq postgresql-client-17 age > /dev/null
+      - name: Démarrer une base vide et temporaire
+        run: bash sauvegarde/scripts/base-temporaire.sh demarrer
+      - name: Sauvegarder
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACCES_URL: https://jqxutboljomrrgmgwhke.supabase.co/functions/v1/sauvegarde-acces
+          BASE_HOTES: aws-0-eu-west-1.pooler.supabase.com aws-1-eu-west-1.pooler.supabase.com
+          BASE_PORT: "5432"
+          BASE_ROLE: sauvegarde_nuit.jqxutboljomrrgmgwhke
+          BASE_ESSAI: postgresql://supabase_admin:postgres@127.0.0.1:54322
+          CODE_DE_FERMETURE: A_REMPLIR
+          ACCEPTER_BAISSE: ${{ inputs.accepter_baisse && 'oui' || '' }}
+        run: bash sauvegarde/scripts/sauvegarder.sh

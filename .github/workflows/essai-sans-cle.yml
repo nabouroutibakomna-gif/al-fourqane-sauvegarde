@@ -1,0 +1,29 @@
+name: Essai de la version sans clé
+# Données inventées seulement. Aucun secret, aucune vraie base.
+on:
+  push:
+    branches: [sans-cle]
+permissions: {}
+jobs:
+  essai:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      id-token: write
+    steps:
+      - name: Récupérer le code
+        run: git init -q . && git fetch -q --depth 1 "https://github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA" && git checkout -q FETCH_HEAD
+      - name: Installer les outils
+        run: |
+          sudo apt-get install -y -qq postgresql-common > /dev/null
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y > /dev/null 2>&1
+          sudo apt-get install -y -qq postgresql-17 age python3-jwt python3-cryptography > /dev/null
+          mkdir /tmp/o && cd /tmp/o && npm init -y > /dev/null && npm i --silent deno@2.9.10 && ./node_modules/.bin/deno --version
+      - name: Règles
+        run: python3 sans-cle/tests/regles.py
+      - name: Vraie preuve d'identité de GitHub
+        run: /tmp/o/node_modules/.bin/deno run -q --allow-net --allow-env --config sans-cle/supabase/functions/sauvegarde-acces/deno.json sans-cle/tests/vraie-preuve.ts
+      - name: Essai complet (PostgreSQL 17)
+        run: sudo env PATH="$PATH" DENO=/tmp/o/node_modules/.bin/deno PG_BIN=/usr/lib/postgresql/17/bin bash sans-cle/tests/bout-en-bout.sh
+      - name: Vraie image de Supabase
+        run: bash sans-cle/tests/vraie-image.sh

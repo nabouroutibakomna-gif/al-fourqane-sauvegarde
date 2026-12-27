@@ -23,6 +23,8 @@ jobs:
         run: python3 sans-cle/tests/regles.py
       - name: Vraie preuve d'identité de GitHub
         run: /tmp/o/node_modules/.bin/deno run -q --allow-net --allow-env --config sans-cle/supabase/functions/sauvegarde-acces/deno.json sans-cle/tests/vraie-preuve.ts
+      - name: La porte installée refuse ce dépôt
+        run: /tmp/o/node_modules/.bin/deno run -q --allow-net --allow-env sans-cle/tests/porte-reelle.ts
       - name: Essai complet (PostgreSQL 17)
         run: sudo env PATH="$PATH" DENO=/tmp/o/node_modules/.bin/deno PG_BIN=/usr/lib/postgresql/17/bin bash sans-cle/tests/bout-en-bout.sh
       - name: Vraie image de Supabase

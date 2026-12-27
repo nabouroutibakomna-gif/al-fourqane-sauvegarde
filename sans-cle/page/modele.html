@@ -3,7 +3,7 @@
 <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Code de fermeture</title>
-<meta name="claude:search" content="Petite page en français qui transforme une phrase secrète en code de fermeture pour des sauvegardes chiffrées. On tape la phrase deux fois, la page calcule le code sur le téléphone et on le copie. Autres noms : générateur de clé publique, cadenas de sauvegarde.">
+<meta name="claude:search" content="Petite page en français pour téléphone : elle propose 6 mots au hasard à écrire sur papier, vérifie deux mots, puis calcule un code de fermeture à copier pour des sauvegardes chiffrées. Autres noms : phrase secrète, clé publique, cadenas de sauvegarde.">
 <style>
 :root{color-scheme:light dark;--bg:light-dark(#fff,#0f1513);--ink:light-dark(#14201c,#eef4f1);--fort:light-dark(#0b4f43,#0b4f43);--or:#f2c14e;--champ:light-dark(#eef3f1,#1c2622);--err:light-dark(#a3210f,#ff9c8a)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
@@ -15,9 +15,12 @@ svg{display:block;width:84px;height:84px;margin-bottom:14px}
 h1{font-size:34px;line-height:1.08;margin:0 0 8px}header p{margin:0}
 main{padding:24px 20px 48px}
 label{display:block;font-weight:650;margin:18px 0 6px}
-input[type=password],input[type=text]{width:100%;font:inherit;padding:14px;border:2px solid transparent;border-radius:10px;background:var(--champ);color:inherit}
+input[type=text]{width:100%;font:inherit;padding:14px;border:2px solid transparent;border-radius:10px;background:var(--champ);color:inherit}
 input:focus-visible,button:focus-visible{outline:3px solid var(--or);outline-offset:2px}
-.voir{display:flex;gap:10px;align-items:center;font-weight:400;min-height:44px;margin:8px 0}.voir input{width:22px;height:22px}
+h2{font-size:23px;line-height:1.2;margin:0 0 14px}
+ol{margin:0 0 14px;padding:16px 16px 16px 48px;background:var(--champ);border-radius:10px;font-size:25px;font-weight:700;line-height:1.6}
+button+button,input+button{margin-top:16px}.clair{background:var(--champ);color:inherit}
+[hidden]{display:none}
 button{width:100%;min-height:54px;font:inherit;font-weight:700;border:0;border-radius:10px;background:var(--or);color:#14201c;cursor:pointer}
 button:disabled{opacity:.6}
 #msg{min-height:1.6em;margin:12px 0;color:var(--err);font-weight:600}
@@ -26,41 +29,52 @@ button:disabled{opacity:.6}
 </style></head><body>
 <header><div>
 <svg viewBox="0 0 84 84" aria-hidden="true"><path d="M24 38V26a18 18 0 0 1 36 0v12" fill="none" stroke="#fff" stroke-width="7"/><rect x="12" y="38" width="60" height="42" rx="7" fill="#f2c14e"/><circle cx="42" cy="55" r="6" fill="#0b4f43"/><path d="M42 57v11" stroke="#0b4f43" stroke-width="6" stroke-linecap="round"/></svg>
-<h1>Code de fermeture</h1><p>Ta phrase reste sur ce téléphone. Seul le code en sort.</p></div></header>
+<h1>Code de fermeture</h1><p>Tes 6 mots restent sur ce téléphone. Seul le code en sort.</p></div></header>
 <main>
-<label for="p1">Ta phrase secrète</label>
-<input id="p1" type="password" autocomplete="off" autocapitalize="none" spellcheck="false">
-<label for="p2">La même phrase, encore une fois</label>
-<input id="p2" type="password" autocomplete="off" autocapitalize="none" spellcheck="false">
-<label class="voir"><input id="voir" type="checkbox"> Afficher ce que je tape</label>
-<button id="go">Créer mon code</button>
+<section id="prop">
+<h2>Écris ces 6 mots sur papier</h2>
+<ol id="mots"></ol>
+<button id="autre" class="clair">Donne-moi d'autres mots</button>
+<p>Écris-les dans l'ordre, sur deux papiers rangés à deux endroits. Ne fais pas de capture d'écran.</p>
+<button id="ecrit">C'est écrit sur papier</button>
+</section>
+<section id="verif" hidden>
+<h2>Regarde ton papier</h2>
+<label for="m1" id="l1"></label><input id="m1" type="text" autocomplete="off" autocapitalize="none" spellcheck="false">
+<label for="m2" id="l2"></label><input id="m2" type="text" autocomplete="off" autocapitalize="none" spellcheck="false">
+<button id="creer">Créer mon code</button>
+<button id="retour" class="clair">Revoir les mots</button>
+</section>
 <p id="msg" role="status"></p>
 <section id="res" hidden><b>Ton code est prêt et testé.</b>
 <code id="code"></code>
 <button id="copier">Copier le code</button>
 <p>Colle ce code dans la discussion avec Claude. Il commence par « age1 ».</p>
-<p><b>N'envoie jamais la phrase.</b> Garde-la sur papier, en deux endroits. Si elle est perdue, personne ne pourra ouvrir les copies.</p></section>
+<p><b>N'envoie jamais les 6 mots.</b> Garde bien tes deux papiers. Si les mots sont perdus, personne ne pourra ouvrir les copies.</p></section>
 </main>
 <script>/*CALCUL*/</script>
 <script>{
 const $=i=>document.getElementById(i),dire=t=>{$('msg').textContent=t};
-$('voir').onchange=e=>{for(const i of['p1','p2'])$(i).type=e.target.checked?'text':'password'};
-for(const i of['p1','p2'])$(i).oninput=()=>{$('res').hidden=true;dire('')};
-$('go').onclick=async()=>{
-  $('res').hidden=true;
-  const a=Calcul.normaliser($('p1').value),b=Calcul.normaliser($('p2').value);
-  if(!a)return dire('Tape ta phrase secrète.');
-  if(a!==b)return dire('Les deux phrases sont différentes. Vérifie-les.');
-  if(a.length<16||a.split(' ').length<4)return dire('Phrase trop courte : il faut au moins 4 mots et 16 caractères.');
-  $('go').disabled=true;dire('Calcul en cours, quelques secondes…');
+let mots=[],q=[];
+const montrer=i=>{for(const s of['prop','verif','res'])$(s).hidden=s!==i;dire('');scrollTo(0,0)};
+const tirer=()=>{mots=Calcul.proposer();$('mots').replaceChildren(...mots.map(m=>{const l=document.createElement('li');l.textContent=m;return l}))};
+tirer();
+$('autre').onclick=tirer;
+$('retour').onclick=()=>montrer('prop');
+$('ecrit').onclick=()=>{
+  const r=crypto.getRandomValues(new Uint8Array(2));q=[r[0]%3,3+r[1]%3];
+  q.forEach((n,i)=>{$('l'+(i+1)).textContent='Quel est le mot numéro '+(n+1)+' ?';$('m'+(i+1)).value=''});
+  montrer('verif')};
+$('creer').onclick=async()=>{
+  if(q.some((n,i)=>Calcul.normaliser($('m'+(i+1)).value)!==mots[n]))return dire('Un mot ne correspond pas. Vérifie ton papier.');
+  $('creer').disabled=true;dire('Calcul en cours, quelques secondes…');
   await new Promise(r=>setTimeout(r,60));
   try{
-    const c=Calcul.calculer(a);
+    const c=Calcul.calculer(mots.join(' '));
     if(!await Calcul.essayer(c))throw 0;
-    $('code').textContent=c.code;$('res').hidden=false;dire('');$('p1').value=$('p2').value='';
-    $('res').scrollIntoView({block:'nearest'});
-  }catch{dire('Le calcul n\u2019a pas marché sur ce téléphone. Dis-le à Claude, sans donner ta phrase.')}
-  $('go').disabled=false};
+    $('code').textContent=c.code;montrer('res');mots=[];$('mots').replaceChildren();
+  }catch{dire('Le calcul n\u2019a pas marché sur ce téléphone. Dis-le à Claude, sans donner les mots.')}
+  $('creer').disabled=false};
 $('copier').onclick=async()=>{try{await navigator.clipboard.writeText($('code').textContent);$('copier').textContent='Code copié'}
   catch{getSelection().selectAllChildren($('code'));$('copier').textContent='Appuie longtemps sur le code pour le copier'}};
 }</script></body></html>

@@ -4,8 +4,11 @@
 --   * il s'ouvre quelques minutes, avec un mot de passe au hasard différent chaque nuit.
 -- Pour tout retirer : acces-sauvegarde-retirer.sql.
 
-create role sauvegarde_nuit with login password null valid until '-infinity'
-  connection limit 6 nosuperuser nocreatedb nocreaterole noreplication bypassrls;
+do $$ begin
+  if not exists (select from pg_catalog.pg_roles where rolname = 'sauvegarde_nuit') then create role sauvegarde_nuit; end if;
+end $$;
+alter role sauvegarde_nuit with login password null valid until '-infinity'
+  connection limit 6 nocreatedb nocreaterole bypassrls;
 alter role sauvegarde_nuit set default_transaction_read_only = on;
 alter role sauvegarde_nuit set statement_timeout = '30min';
 grant pg_read_all_data to sauvegarde_nuit;
